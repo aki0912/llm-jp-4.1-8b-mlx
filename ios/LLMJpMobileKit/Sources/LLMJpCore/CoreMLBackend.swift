@@ -221,9 +221,9 @@ public actor CoreMLBackend: LLMBackend {
                 if ch == .analysis { metrics.thinkingTokens += 1 }
                 else if ch == .final { metrics.answerTokens += 1 }
                 onEvent(event, metrics)
-            case .messageEnd(_, let isReturn, let isCall):
+            case .messageEnd(let ch, let isReturn, let isCall):
                 onEvent(event, metrics)
-                if isReturn || isCall { return metrics }
+                if isReturn || isCall || ch == .final { return metrics }
             case .none:
                 break
             }

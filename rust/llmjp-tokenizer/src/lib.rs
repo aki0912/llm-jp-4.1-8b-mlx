@@ -275,8 +275,9 @@ impl LlmjpTokenizer {
 
         if opts.add_generation_prompt {
             if opts.reasoning_effort == ReasoningEffort::Off {
-                // Fast-path: skip CoT by prefilling directly into the final channel
-                s.push_str("<|start|>assistant<|channel|>final<|message|>");
+                // Fast-path: emit an empty analysis block so the model stays in-distribution,
+                // then prefill directly into the final channel.
+                s.push_str("<|start|>assistant<|channel|>analysis<|message|><|end|><|start|>assistant<|channel|>final<|message|>");
             } else {
                 s.push_str("<|start|>assistant");
             }

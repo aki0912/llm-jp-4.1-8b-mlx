@@ -30,7 +30,7 @@ struct TokenizerFFITests {
             messages: [ChatMessagePayload(role: "user", content: "17 * 23 は？")],
             options: ChatFormatOptionsPayload(currentDate: "2026-12-15", reasoningEffort: .off)
         )
-        #expect(prompt.hasSuffix("<|start|>assistant<|channel|>final<|message|>"))
+        #expect(prompt.hasSuffix("<|start|>assistant<|channel|>analysis<|message|><|end|><|start|>assistant<|channel|>final<|message|>"))
 
         let parser = tok.makeStreamParser(initialChannel: nil)
         let sim = "<|channel|>analysis<|message|>計算中<|end|><|start|>assistant<|channel|>final<|message|>391です。<|return|>"

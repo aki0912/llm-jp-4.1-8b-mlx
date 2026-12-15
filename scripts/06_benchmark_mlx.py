@@ -33,7 +33,7 @@ def format_harmony(user_text: str, reasoning_effort: str) -> str:
         f"<|start|>user<|message|>{user_text}<|end|>"
     )
     if reasoning_effort == "off":
-        prompt += "<|start|>assistant<|channel|>final<|message|>"
+        prompt += "<|start|>assistant<|channel|>analysis<|message|><|end|><|start|>assistant<|channel|>final<|message|>"
     else:
         prompt += "<|start|>assistant"
     return prompt

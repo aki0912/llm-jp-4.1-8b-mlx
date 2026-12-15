@@ -142,7 +142,7 @@ fn test_reasoning_off_prefill_and_stream() {
         add_generation_prompt: true,
     };
     let rendered = tok.format_chat(&msgs, &opts);
-    assert!(rendered.ends_with("<|start|>assistant<|channel|>final<|message|>"));
+    assert!(rendered.ends_with("<|start|>assistant<|channel|>analysis<|message|><|end|><|start|>assistant<|channel|>final<|message|>"));
 
     let mut parser = tok.create_stream_parser(Some("final"));
     let gen_ids = tok.encode("こんにちは！何かお手伝いできますか？<|return|>", false).unwrap();
