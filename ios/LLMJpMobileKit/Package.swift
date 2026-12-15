@@ -2,8 +2,9 @@
 import Foundation
 import PackageDescription
 
-// Set USE_MLX_SWIFT=1 when resolving with network access (or inside Xcode) to pull apple/mlx-swift-lm.
-let enableMLX = ProcessInfo.processInfo.environment["USE_MLX_SWIFT"] == "1"
+// MLX Swift is enabled by default for OSS / Xcode consumers.
+// Set DISABLE_MLX_SWIFT=1 for offline/CoreML-only builds.
+let enableMLX = ProcessInfo.processInfo.environment["DISABLE_MLX_SWIFT"] != "1"
 
 var packageDeps: [Package.Dependency] = []
 var coreTargetDeps: [Target.Dependency] = [

@@ -14,7 +14,7 @@ public enum MLXBackendError: Error, LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .mlxNotLinked:
-            return "MLX Swift is not linked in this build. Build with USE_MLX_SWIFT=1 or add apple/mlx-swift-lm in Xcode."
+            return "MLX Swift is not linked in this build. Enable ml-explore/mlx-swift-lm in Package.swift."
         case .modelNotLoaded:
             return "MLX model is not loaded."
         }
@@ -22,8 +22,9 @@ public enum MLXBackendError: Error, LocalizedError {
 }
 
 /// MLX (Metal GPU) inference backend.
-/// Bypasses swift-transformers tokenizer completely and drives LlamaModel directly
-/// using our Rust `LlmjpTokenizer` + `HarmonyStreamParser` for 100% parity & pruned-vocab support.
+/// Loads `LlamaModel` weights (including `mixed_3_6` per-layer quantization) directly via
+/// `LLMTypeRegistry` + `loadWeights`, completely bypassing `swift-transformers` tokenizer
+/// so our Rust `LlmjpTokenizer` + `HarmonyStreamParser` drives 100% of tokenization & Harmony.
 public actor MLXBackend: LLMBackend {
     public nonisolated let kind: InferenceBackendKind = .mlx
 
@@ -45,14 +46,24 @@ public actor MLXBackend: LLMBackend {
     public func load(modelDirectory: URL) async throws {
         #if canImport(MLX) && canImport(MLXLLM) && canImport(MLXLMCommon)
         // Limit Metal cache to prevent Jetsam pressure on 12GB iPhone
-        MLX.GPU.set(cacheLimit: 256 * 1024 * 1024)
+        Memory.cacheLimit = 256 * 1024 * 1024
 
         let tokURL = modelDirectory.appendingPathComponent("tokenizer.json")
         let tokenizer = try LlmjpTokenizer(tokenizerJSONURL: tokURL)
 
-        let config = ModelConfiguration(directory: modelDirectory)
-        let container = try await LLMModelFactory.shared.loadContainer(configuration: config)
-        let loadedModel = await container.perform { ctx in ctx.model }
+        let configURL = modelDirectory.appendingPathComponent("config.json")
+        let configData = try Data(contentsOf: configURL)
+        let baseConfig = try JSONDecoder.json5().decode(BaseConfiguration.self, from: configData)
+
+        let loadedModel = try await LLMTypeRegistry.shared.createModel(
+            configuration: configData,
+            modelType: baseConfig.modelType
+        )
+        try loadWeights(
+            modelDirectory: modelDirectory,
+            model: loadedModel,
+            perLayerQuantization: baseConfig.perLayerQuantization
+        )
 
         self.tokenizer = tokenizer
         self.model = loadedModel
@@ -65,7 +76,7 @@ public actor MLXBackend: LLMBackend {
         tokenizer = nil
         #if canImport(MLX) && canImport(MLXLLM) && canImport(MLXLMCommon)
         model = nil
-        MLX.GPU.clearCache()
+        Memory.clearCache()
         #endif
     }
 
