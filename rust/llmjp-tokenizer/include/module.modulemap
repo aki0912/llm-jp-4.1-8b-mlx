@@ -1,0 +1,4 @@
+module LlmjpTokenizerFFI {
+    header "llmjp_tokenizer.h"
+    export *
+}

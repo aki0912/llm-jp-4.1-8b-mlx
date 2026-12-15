@@ -1,0 +1,26 @@
+# Python / uv
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Models & artifacts (large weights)
+models/
+artifacts/
+*.safetensors
+*.gguf
+*.mlpackage/
+*.mlmodelc/
+*.bin
+
+# Rust
+**/target/
+rust/xcframeworks/
+
+# Xcode / Swift
+**/.build/
+ios/**/.DS_Store
+ios/**/*.xcodeproj/xcuserdata/
+ios/**/*.xcworkspace/xcuserdata/
+ios/**/DerivedData/
+.DS_Store

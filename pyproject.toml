@@ -1,0 +1,24 @@
+[project]
+name = "llm-jp-4-1-8b-mobile"
+version = "0.1.0"
+description = "Mobile optimization pipeline (MLX / CoreML ANE + Rust Tokenizer) for llm-jp-4.1-8b-thinking on iPhone (12GB)"
+readme = "README.md"
+requires-python = ">=3.11,<3.13"
+dependencies = [
+    "huggingface-hub>=0.30.0",
+    "transformers>=4.50.0",
+    "tokenizers>=0.21.0",
+    "safetensors>=0.5.0",
+    "numpy>=1.26.0,<2.3",
+    "mlx>=0.24.0",
+    "mlx-lm>=0.24.0",
+    "jinja2>=3.1.0",
+    "sentencepiece>=0.2.0",
+    "pytest>=8.0.0",
+]
+
+[project.optional-dependencies]
+coreml = [
+    "torch>=2.5.0",
+    "coremltools>=8.2",
+]

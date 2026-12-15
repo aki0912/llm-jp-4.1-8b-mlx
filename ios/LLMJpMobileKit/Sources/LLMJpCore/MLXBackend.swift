@@ -1,0 +1,153 @@
+import Foundation
+
+#if canImport(MLX) && canImport(MLXLLM) && canImport(MLXLMCommon)
+import MLX
+import MLXLLM
+import MLXLMCommon
+import MLXNN
+#endif
+
+public enum MLXBackendError: Error, LocalizedError {
+    case mlxNotLinked
+    case modelNotLoaded
+
+    public var errorDescription: String? {
+        switch self {
+        case .mlxNotLinked:
+            return "MLX Swift is not linked in this build. Build with USE_MLX_SWIFT=1 or add apple/mlx-swift-lm in Xcode."
+        case .modelNotLoaded:
+            return "MLX model is not loaded."
+        }
+    }
+}
+
+/// MLX (Metal GPU) inference backend.
+/// Bypasses swift-transformers tokenizer completely and drives LlamaModel directly
+/// using our Rust `LlmjpTokenizer` + `HarmonyStreamParser` for 100% parity & pruned-vocab support.
+public actor MLXBackend: LLMBackend {
+    public nonisolated let kind: InferenceBackendKind = .mlx
+
+    private var tokenizer: LlmjpTokenizer?
+    #if canImport(MLX) && canImport(MLXLLM) && canImport(MLXLMCommon)
+    private var model: (any LanguageModel)?
+    #endif
+
+    public init() {}
+
+    public var isLoaded: Bool {
+        #if canImport(MLX) && canImport(MLXLLM) && canImport(MLXLMCommon)
+        return tokenizer != nil && model != nil
+        #else
+        return false
+        #endif
+    }
+
+    public func load(modelDirectory: URL) async throws {
+        #if canImport(MLX) && canImport(MLXLLM) && canImport(MLXLMCommon)
+        // Limit Metal cache to prevent Jetsam pressure on 12GB iPhone
+        MLX.GPU.set(cacheLimit: 256 * 1024 * 1024)
+
+        let tokURL = modelDirectory.appendingPathComponent("tokenizer.json")
+        let tokenizer = try LlmjpTokenizer(tokenizerJSONURL: tokURL)
+
+        let config = ModelConfiguration(directory: modelDirectory)
+        let container = try await LLMModelFactory.shared.loadContainer(configuration: config)
+        let loadedModel = await container.perform { ctx in ctx.model }
+
+        self.tokenizer = tokenizer
+        self.model = loadedModel
+        #else
+        throw MLXBackendError.mlxNotLinked
+        #endif
+    }
+
+    public func unload() async {
+        tokenizer = nil
+        #if canImport(MLX) && canImport(MLXLLM) && canImport(MLXLMCommon)
+        model = nil
+        MLX.GPU.clearCache()
+        #endif
+    }
+
+    public func generate(
+        messages: [ChatMessagePayload],
+        config: GenerationConfig,
+        onEvent: @escaping @Sendable (HarmonyStreamEvent, InferenceMetrics) -> Void
+    ) async throws -> InferenceMetrics {
+        #if canImport(MLX) && canImport(MLXLLM) && canImport(MLXLMCommon)
+        guard let tokenizer, let model else {
+            throw MLXBackendError.modelNotLoaded
+        }
+
+        let formatOpts = ChatFormatOptionsPayload(reasoningEffort: config.reasoningEffort)
+        let prompt = try tokenizer.formatChat(messages: messages, options: formatOpts)
+        let promptIDs = tokenizer.encode(prompt, addSpecialTokens: false)
+
+        let initialChannel: StreamChannelKind? = (config.reasoningEffort == .off) ? .final : nil
+        let parser = tokenizer.makeStreamParser(initialChannel: initialChannel)
+
+        var metrics = InferenceMetrics()
+        metrics.promptTokens = promptIDs.count
+        metrics.memoryFootprintMB = MemoryMonitor.currentFootprintMB()
+
+        let startTime = CFAbsoluteTimeGetCurrent()
+        var firstTokenTime: CFAbsoluteTime?
+
+        let cache = model.newCache(parameters: GenerateParameters(maxKVSize: 4096))
+        let sampler: LogitSampler = config.temperature <= 1e-4
+            ? ArgMaxSampler()
+            : TopPSampler(temperature: config.temperature, topP: config.topP)
+
+        // Prefill prompt tokens directly through MLX LlamaModel
+        let promptArray = MLXArray(promptIDs.map { Int32($0) }).reshaped([1, promptIDs.count])
+        let prefillOut = model(promptArray, cache: cache)
+        var logits = prefillOut[0..., (promptIDs.count - 1)..., 0...]
+        var y = sampler.sample(logits: logits.squeezed(axis: 1))
+        eval(y)
+
+        let decodeStart = CFAbsoluteTimeGetCurrent()
+
+        for _ in 0..<config.maxNewTokens {
+            try Task.checkCancellation()
+            let tokenID = UInt32(y.item(Int32.self))
+
+            if firstTokenTime == nil {
+                firstTokenTime = CFAbsoluteTimeGetCurrent()
+                metrics.ttftMs = (firstTokenTime! - startTime) * 1000.0
+            }
+
+            metrics.generatedTokens += 1
+            let elapsedDecode = max(0.0001, CFAbsoluteTimeGetCurrent() - decodeStart)
+            metrics.decodeTokensPerSecond = Double(metrics.generatedTokens) / elapsedDecode
+            metrics.memoryFootprintMB = MemoryMonitor.currentFootprintMB()
+
+            let event = parser.push(tokenID: tokenID)
+            switch event {
+            case .delta(let ch, _):
+                if ch == .analysis { metrics.thinkingTokens += 1 }
+                else if ch == .final { metrics.answerTokens += 1 }
+                onEvent(event, metrics)
+            case .messageEnd(_, let isReturn, let isCall):
+                onEvent(event, metrics)
+                if isReturn || isCall { return metrics }
+            case .none:
+                break
+            }
+
+            if tokenizer.eosTokenIDs.contains(tokenID) {
+                break
+            }
+
+            let nextIn = y.reshaped([1, 1])
+            let stepOut = model(nextIn, cache: cache)
+            logits = stepOut[0..., -1, 0...]
+            y = sampler.sample(logits: logits)
+            eval(y)
+        }
+
+        return metrics
+        #else
+        throw MLXBackendError.mlxNotLinked
+        #endif
+    }
+}

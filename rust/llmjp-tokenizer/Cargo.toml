@@ -1,0 +1,21 @@
+[package]
+name = "llmjp-tokenizer"
+version = "0.1.0"
+edition = "2021"
+description = "Fast Rust tokenizer and streaming OpenAI Harmony parser for llm-jp-4.1 (macOS / iOS)"
+
+[lib]
+name = "llmjp_tokenizer"
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+tokenizers = { version = "0.21", default-features = false, features = ["fancy-regex"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = "symbols"
