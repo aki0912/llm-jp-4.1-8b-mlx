@@ -131,6 +131,7 @@ def select_keep_ids(
     target_vocab_size: int,
     jp_bonus: float = 1.2,
     corpus_paths: Iterable[Path] = (),
+    eagle3_safetensors: Path | None = None,
 ) -> list[int]:
     vocab: list[list] = tok_json["model"]["vocab"]
     orig_size = len(vocab)
@@ -143,6 +144,17 @@ def select_keep_ids(
 
     # 1. Fixed prefix 0..607
     must_keep: set[int] = set(range(FIXED_PREFIX_END))
+
+    # 1b. Optional EAGLE-3 t2d real-generation vocabulary (48,000 tokens!)
+    if eagle3_safetensors is not None:
+        from safetensors import safe_open
+        import torch
+
+        with safe_open(str(eagle3_safetensors), framework="pt", device="cpu") as f:
+            t2d = f.get_tensor("t2d")
+            eagle_ids = torch.nonzero(t2d, as_tuple=False).squeeze(-1).tolist()
+        must_keep.update(eagle_ids)
+        print(f"Loaded {len(eagle_ids):,} EAGLE-3 t2d tokens into must_keep (union size={len(must_keep):,})")
 
     # 2. Harmony template strings
     for s in HARMONY_TEMPLATE_STRINGS:
@@ -297,6 +309,7 @@ def main() -> None:
     ap.add_argument("--target-vocab", type=int, default=65536, help="Target vocab size (multiple of 128, e.g. 49152 or 65536)")
     ap.add_argument("--jp-bonus", type=float, default=1.2, help="Log-prob bonus for Japanese/CJK tokens")
     ap.add_argument("--corpus", type=Path, nargs="*", default=[], help="Optional text files to boost token scores")
+    ap.add_argument("--eagle3-t2d", type=Path, default=None, help="Path to EAGLE-3 model.safetensors to preserve all 48K t2d tokens")
     ap.add_argument("--dry-run", action="store_true", help="Only analyze tokenizer & fertility without writing weights")
     args = ap.parse_args()
 
@@ -310,6 +323,7 @@ def main() -> None:
         target_vocab_size=args.target_vocab,
         jp_bonus=args.jp_bonus,
         corpus_paths=args.corpus,
+        eagle3_safetensors=args.eagle3_t2d,
     )
     pruned_tok_json = build_pruned_tokenizer_json(tok_json, keep_ids)
 

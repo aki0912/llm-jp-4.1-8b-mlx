@@ -13,7 +13,7 @@ var coreTargetDeps: [Target.Dependency] = [
 
 if enableMLX {
     packageDeps.append(
-        .package(url: "https://github.com/ml-explore/mlx-swift-lm", from: "2.25.0")
+        .package(url: "https://github.com/ml-explore/mlx-swift-lm", from: "3.33.0")
     )
     coreTargetDeps.append(contentsOf: [
         .product(name: "MLXLLM", package: "mlx-swift-lm"),

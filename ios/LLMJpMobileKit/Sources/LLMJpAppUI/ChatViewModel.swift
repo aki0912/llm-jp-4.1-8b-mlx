@@ -140,7 +140,12 @@ private enum SavedModelStore {
             return nil
         }
 
-        let sorted = entries.sorted { $0.lastPathComponent < $1.lastPathComponent }
+        let sorted = entries.sorted { a, b in
+            let aHasE3 = fm.fileExists(atPath: a.appendingPathComponent("eagle3/eagle3_config.json").path)
+            let bHasE3 = fm.fileExists(atPath: b.appendingPathComponent("eagle3/eagle3_config.json").path)
+            if aHasE3 != bHasE3 { return aHasE3 }
+            return a.lastPathComponent < b.lastPathComponent
+        }
         for dir in sorted {
             guard (try? dir.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else {
                 continue
@@ -287,7 +292,13 @@ public final class ChatViewModel: ObservableObject {
                 try Task.checkCancellation()
                 self.loadedModelName = directoryURL.lastPathComponent
                 self.metrics.memoryFootprintMB = MemoryMonitor.currentFootprintMB()
-                self.statusMessage = "準備完了 (\(kind.rawValue)): \(directoryURL.lastPathComponent)"
+                let label: String
+                if kind == .mlx, await self.mlxBackend.hasEagle3Loaded {
+                    label = "MLX + EAGLE-3"
+                } else {
+                    label = kind.rawValue
+                }
+                self.statusMessage = "準備完了 (\(label)): \(directoryURL.lastPathComponent)"
             } catch is CancellationError {
                 self.statusMessage = "読込をキャンセルしました"
             } catch {

@@ -20,17 +20,25 @@ public struct GenerationConfig: Sendable {
     public var temperature: Float
     public var topP: Float
     public var reasoningEffort: ReasoningEffort
+    /// KV cache quantization bits (default: 8-bit, lossless accuracy & 50% KV RAM savings). Set nil for FP16.
+    public var kvBits: Int?
+    /// Automatically enable bundled EAGLE-3 speculative decoding if `eagle3/` is present in model directory.
+    public var useEagle3: Bool
 
     public init(
         maxNewTokens: Int = 1024,
         temperature: Float = 0.6,
         topP: Float = 0.95,
-        reasoningEffort: ReasoningEffort = .low
+        reasoningEffort: ReasoningEffort = .low,
+        kvBits: Int? = 8,
+        useEagle3: Bool = true
     ) {
         self.maxNewTokens = maxNewTokens
         self.temperature = temperature
         self.topP = topP
         self.reasoningEffort = reasoningEffort
+        self.kvBits = kvBits
+        self.useEagle3 = useEagle3
     }
 }
 
@@ -42,6 +50,10 @@ public struct InferenceMetrics: Sendable, Equatable {
     public var ttftMs: Double = 0
     public var decodeTokensPerSecond: Double = 0
     public var memoryFootprintMB: Double = 0
+    /// Average tokens produced per target verification step when EAGLE-3 is active (1.0 when disabled).
+    public var eagle3TokensPerStep: Double = 1.0
+    /// Draft token acceptance rate in [0, 1] when EAGLE-3 is active.
+    public var eagle3AcceptRate: Double = 0
 
     public init() {}
 }
