@@ -43,8 +43,12 @@ public actor MLXBackend: LLMBackend {
         #endif
     }
 
-    public func load(modelDirectory: URL) async throws {
+    public func load(
+        modelDirectory: URL,
+        onProgress: (@Sendable (String) -> Void)?
+    ) async throws {
         #if canImport(MLX) && canImport(MLXLLM) && canImport(MLXLMCommon)
+        onProgress?("MLX モデル読込中...")
         // Limit Metal cache to prevent Jetsam pressure on 12GB iPhone
         Memory.cacheLimit = 256 * 1024 * 1024
 
@@ -83,12 +87,14 @@ public actor MLXBackend: LLMBackend {
     public func generate(
         messages: [ChatMessagePayload],
         config: GenerationConfig,
+        onProgress: (@Sendable (String) -> Void)?,
         onEvent: @escaping @Sendable (HarmonyStreamEvent, InferenceMetrics) -> Void
     ) async throws -> InferenceMetrics {
         #if canImport(MLX) && canImport(MLXLLM) && canImport(MLXLMCommon)
         guard let tokenizer, let model else {
             throw MLXBackendError.modelNotLoaded
         }
+        onProgress?("MLX Prefill 中...")
 
         let formatOpts = ChatFormatOptionsPayload(reasoningEffort: config.reasoningEffort)
         let prompt = try tokenizer.formatChat(messages: messages, options: formatOpts)

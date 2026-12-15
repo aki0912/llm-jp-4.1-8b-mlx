@@ -43,8 +43,10 @@ public enum CoreMLBackendError: Error, LocalizedError {
     }
 }
 
-/// Core ML (ANE) inference backend using iOS 18+ Stateful KV Cache (`MLState`)
-/// and chunked Llama transformer + chunked `lm_head` exported by `scripts/05_convert_coreml.py`.
+/// Hybrid Core ML inference backend using iOS 18+ Stateful KV Cache (`MLState`):
+/// - `embeddings` & `lm_head` run on `.cpuAndNeuralEngine` (ANE-native fast path)
+/// - `transformer_chunk_i` run on `.all` (GPU + ANE, ~4.6x faster than CPU fallback)
+/// - Compiled `.mlmodelc` packages are persistently cached under `Library/Caches/CoreMLCompiled`.
 public actor CoreMLBackend: LLMBackend {
     public nonisolated let kind: InferenceBackendKind = .coreML
 
@@ -60,7 +62,10 @@ public actor CoreMLBackend: LLMBackend {
         tokenizer != nil && embeddingsModel != nil && lmHeadModel != nil && !chunkModels.isEmpty
     }
 
-    public func load(modelDirectory: URL) async throws {
+    public func load(
+        modelDirectory: URL,
+        onProgress: (@Sendable (String) -> Void)?
+    ) async throws {
         unloadSync()
 
         let manifestURL = modelDirectory.appendingPathComponent("coreml_manifest.json")
@@ -70,14 +75,23 @@ public actor CoreMLBackend: LLMBackend {
         let manifestData = try Data(contentsOf: manifestURL)
         let manifest = try JSONDecoder().decode(CoreMLManifest.self, from: manifestData)
 
+        let totalSteps = manifest.numChunks + 2
+        let cacheRoot = compiledCacheDirectory(for: modelDirectory)
+
+        onProgress?("トークナイザー読込中...")
         let tokURL = modelDirectory.appendingPathComponent("tokenizer.json")
         let tokenizer = try LlmjpTokenizer(tokenizerJSONURL: tokURL)
 
         let aneConfig = MLModelConfiguration()
         aneConfig.computeUnits = .cpuAndNeuralEngine
 
+        let hybridConfig = MLModelConfiguration()
+        hybridConfig.computeUnits = .all
+
+        onProgress?("Core ML 読込中 (1/\(totalSteps): embeddings)...")
         let embModel = try loadOrCompileModel(
             baseDir: modelDirectory,
+            cacheRoot: cacheRoot,
             baseName: "embeddings",
             config: aneConfig
         )
@@ -85,16 +99,21 @@ public actor CoreMLBackend: LLMBackend {
         var chunks: [MLModel] = []
         chunks.reserveCapacity(manifest.numChunks)
         for i in 0..<manifest.numChunks {
+            try Task.checkCancellation()
+            onProgress?("Core ML 読込中 (\(i + 2)/\(totalSteps): transformer_chunk_\(i))...")
             let chunk = try loadOrCompileModel(
                 baseDir: modelDirectory,
+                cacheRoot: cacheRoot,
                 baseName: "transformer_chunk_\(i)",
-                config: aneConfig
+                config: hybridConfig
             )
             chunks.append(chunk)
         }
 
+        onProgress?("Core ML 読込中 (\(totalSteps)/\(totalSteps): lm_head)...")
         let lmHead = try loadOrCompileModel(
             baseDir: modelDirectory,
+            cacheRoot: cacheRoot,
             baseName: "lm_head",
             config: aneConfig
         )
@@ -118,23 +137,54 @@ public actor CoreMLBackend: LLMBackend {
         lmHeadModel = nil
     }
 
+    private func compiledCacheDirectory(for modelDirectory: URL) -> URL {
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        let dir = caches
+            .appendingPathComponent("CoreMLCompiled", isDirectory: true)
+            .appendingPathComponent(modelDirectory.lastPathComponent, isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
     private func loadOrCompileModel(
         baseDir: URL,
+        cacheRoot: URL,
         baseName: String,
         config: MLModelConfiguration
     ) throws -> MLModel {
-        let compiledURL = baseDir.appendingPathComponent("\(baseName).mlmodelc")
-        if FileManager.default.fileExists(atPath: compiledURL.path) {
-            return try MLModel(contentsOf: compiledURL, configuration: config)
+        let fm = FileManager.default
+
+        // 1. Pre-compiled .mlmodelc inside the model directory itself
+        let bundledCompiled = baseDir.appendingPathComponent("\(baseName).mlmodelc")
+        if fm.fileExists(atPath: bundledCompiled.path) {
+            return try MLModel(contentsOf: bundledCompiled, configuration: config)
         }
+
+        // 2. Persistently cached .mlmodelc under Library/Caches/CoreMLCompiled
+        let cachedCompiled = cacheRoot.appendingPathComponent("\(baseName).mlmodelc")
+        if fm.fileExists(atPath: cachedCompiled.path) {
+            return try MLModel(contentsOf: cachedCompiled, configuration: config)
+        }
+
+        // 3. First-time compile from .mlpackage and persist into cache
         let pkgURL = baseDir.appendingPathComponent("\(baseName).mlpackage")
         let tmpCompiled = try MLModel.compileModel(at: pkgURL)
-        return try MLModel(contentsOf: tmpCompiled, configuration: config)
+        do {
+            if fm.fileExists(atPath: cachedCompiled.path) {
+                try fm.removeItem(at: cachedCompiled)
+            }
+            try fm.moveItem(at: tmpCompiled, to: cachedCompiled)
+            return try MLModel(contentsOf: cachedCompiled, configuration: config)
+        } catch {
+            return try MLModel(contentsOf: tmpCompiled, configuration: config)
+        }
     }
 
     public func generate(
         messages: [ChatMessagePayload],
         config: GenerationConfig,
+        onProgress: (@Sendable (String) -> Void)?,
         onEvent: @escaping @Sendable (HarmonyStreamEvent, InferenceMetrics) -> Void
     ) async throws -> InferenceMetrics {
         guard
@@ -155,7 +205,6 @@ public actor CoreMLBackend: LLMBackend {
             throw CoreMLBackendError.contextOverflow(promptIDs.count, manifest.maxSeqLen)
         }
 
-        // Fresh MLState per generation session
         let states = chunkModels.map { $0.makeState() }
         let initialChannel: StreamChannelKind? = (config.reasoningEffort == .off) ? .final : nil
         let parser = tokenizer.makeStreamParser(initialChannel: initialChannel)
@@ -167,7 +216,6 @@ public actor CoreMLBackend: LLMBackend {
         let startTime = CFAbsoluteTimeGetCurrent()
         var firstTokenTime: CFAbsoluteTime?
 
-        // Reusable input buffers
         let tokenInputArray = try MLMultiArray(shape: [1, 1], dataType: .int32)
         let posInputArray = try MLMultiArray(shape: [1], dataType: .int32)
         let maskArray = try MLMultiArray(
@@ -175,10 +223,14 @@ public actor CoreMLBackend: LLMBackend {
             dataType: .float16
         )
 
-        // Prefill pass (token-by-token into stateful ANE KV cache)
+        // Prefill pass with live progress reporting
         var lastHidden: MLMultiArray!
+        let totalPrompt = promptIDs.count
         for (pos, tid) in promptIDs.enumerated() {
             try Task.checkCancellation()
+            if pos == 0 || (pos + 1) % 8 == 0 || pos + 1 == totalPrompt {
+                onProgress?("Core ML Prefill 中 (\(pos + 1)/\(totalPrompt) tok)...")
+            }
             lastHidden = try runSingleStepHidden(
                 tokenID: tid,
                 position: pos,
@@ -192,6 +244,7 @@ public actor CoreMLBackend: LLMBackend {
             )
         }
 
+        onProgress?("生成中 (Core ML)...")
         var currentPos = promptIDs.count
         var nextToken = try runLMHeadAndSample(
             hidden: lastHidden,
@@ -273,7 +326,6 @@ public actor CoreMLBackend: LLMBackend {
         tokenInputArray.dataPointer.bindMemory(to: Int32.self, capacity: 1)[0] = Int32(tokenID)
         posInputArray.dataPointer.bindMemory(to: Int32.self, capacity: 1)[0] = Int32(position)
 
-        // Fill causal mask: 0.0 for j <= position, -65504.0 (fp16 min) for j > position
         let maskPtr = maskArray.dataPointer.bindMemory(to: Float16.self, capacity: maxSeqLen)
         let negInf = Float16(-65504.0)
         let zero = Float16(0.0)
@@ -316,7 +368,6 @@ public actor CoreMLBackend: LLMBackend {
         ])
         let out = try lmHeadModel.prediction(from: provider)
 
-        // Fast argmax when temperature <= 0, otherwise top-K/top-P sampling over split logits
         var bestID: UInt32 = 0
         var bestVal: Float = -.infinity
         var offset: Int = 0
@@ -351,7 +402,6 @@ public actor CoreMLBackend: LLMBackend {
             return bestID
         }
 
-        // Top-64 pre-filtered nucleus (top-P) sampling across splits (low memory & fast)
         var topCandidates: [(id: UInt32, logit: Float)] = []
         topCandidates.reserveCapacity(128)
         let topK = 64

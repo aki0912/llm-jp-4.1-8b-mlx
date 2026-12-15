@@ -6,6 +6,13 @@ public enum InferenceBackendKind: String, CaseIterable, Sendable, Identifiable {
     case coreML = "Core ML (ANE)"
 
     public var id: String { rawValue }
+
+    public var storageKey: String {
+        switch self {
+        case .mlx: return "mlx"
+        case .coreML: return "coreml"
+        }
+    }
 }
 
 public struct GenerationConfig: Sendable {
@@ -43,13 +50,31 @@ public protocol LLMBackend: AnyObject, Sendable {
     var kind: InferenceBackendKind { get }
     var isLoaded: Bool { get async }
 
-    func load(modelDirectory: URL) async throws
+    func load(
+        modelDirectory: URL,
+        onProgress: (@Sendable (String) -> Void)?
+    ) async throws
     func unload() async
     func generate(
         messages: [ChatMessagePayload],
         config: GenerationConfig,
+        onProgress: (@Sendable (String) -> Void)?,
         onEvent: @escaping @Sendable (HarmonyStreamEvent, InferenceMetrics) -> Void
     ) async throws -> InferenceMetrics
+}
+
+public extension LLMBackend {
+    func load(modelDirectory: URL) async throws {
+        try await load(modelDirectory: modelDirectory, onProgress: nil)
+    }
+
+    func generate(
+        messages: [ChatMessagePayload],
+        config: GenerationConfig,
+        onEvent: @escaping @Sendable (HarmonyStreamEvent, InferenceMetrics) -> Void
+    ) async throws -> InferenceMetrics {
+        try await generate(messages: messages, config: config, onProgress: nil, onEvent: onEvent)
+    }
 }
 
 public enum MemoryMonitor {

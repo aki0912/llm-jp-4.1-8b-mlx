@@ -28,8 +28,10 @@ public struct ChatView: View {
                     Button {
                         showingFolderPicker = true
                     } label: {
-                        Label("モデル読込", systemImage: "folder")
+                        Label("モデル変更", systemImage: "folder")
                     }
+                    .disabled(vm.isGenerating)
+
                     Button(role: .destructive) {
                         vm.clearChat()
                     } label: {
@@ -45,6 +47,9 @@ public struct ChatView: View {
                 if case .success(let urls) = result, let url = urls.first {
                     vm.loadModel(from: url)
                 }
+            }
+            .onChange(of: vm.selectedBackend) { _, newBackend in
+                vm.onBackendChanged(newBackend)
             }
         }
     }
@@ -81,6 +86,7 @@ public struct ChatView: View {
                     }
                 }
                 .pickerStyle(.segmented)
+                .disabled(vm.isGenerating)
             }
             HStack {
                 Text("思考:")
@@ -93,11 +99,25 @@ public struct ChatView: View {
                 }
                 .pickerStyle(.segmented)
             }
-            Text(vm.statusMessage)
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .lineLimit(1)
+            HStack(spacing: 6) {
+                if vm.isLoadingModel || vm.isGenerating {
+                    ProgressView()
+                        .controlSize(.mini)
+                }
+                Text(vm.statusMessage)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer()
+                if let saved = vm.savedModelNames[vm.selectedBackend], vm.loadedModelName == nil, !vm.isLoadingModel {
+                    Button("再読込") {
+                        Task { await vm.activateBackend(vm.selectedBackend) }
+                    }
+                    .font(.caption2)
+                    .accessibilityHint(saved)
+                }
+            }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
@@ -177,7 +197,11 @@ public struct ChatView: View {
                     Image(systemName: "arrow.up.circle.fill")
                         .font(.title2)
                 }
-                .disabled(vm.inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || vm.loadedModelName == nil)
+                .disabled(
+                    vm.inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        || vm.loadedModelName == nil
+                        || vm.isLoadingModel
+                )
             }
         }
         .padding(10)
