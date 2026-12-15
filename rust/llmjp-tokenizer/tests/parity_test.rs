@@ -158,3 +158,27 @@ fn test_reasoning_off_prefill_and_stream() {
     }
     assert_eq!(answer, "こんにちは！何かお手伝いできますか？");
 }
+
+#[test]
+fn test_pruned_64k_tokenizer_if_present() {
+    let pruned_tok_path =
+        repo_root().join("artifacts/llm-jp-4.1-8b-thinking-v64k-mlx-mixed_3_6/tokenizer.json");
+    if !pruned_tok_path.exists() {
+        return;
+    }
+    let tok = LlmjpTokenizer::from_file(&pruned_tok_path).expect("failed to load 64k tokenizer");
+    assert_eq!(tok.vocab_size(), 65_536);
+    assert_eq!(tok.eos_token_ids(), [2, 13]);
+
+    for sample in [
+        "日本の四季の特徴を3行で簡潔に教えてください。",
+        "二次方程式 x^2 - 5x + 6 = 0 の解を求めてください。",
+        "func fib(_ n: Int) -> Int { n <= 1 ? n : fib(n-1) + fib(n-2) }",
+        "特殊な漢字：𠮟る、𠮷野家、🚀",
+    ] {
+        let ids = tok.encode(sample, false).unwrap();
+        let dec = tok.decode(&ids, false).unwrap();
+        assert_eq!(dec, sample, "64K roundtrip failed for {:?}", sample);
+    }
+}
+
