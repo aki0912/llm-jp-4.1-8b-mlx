@@ -144,7 +144,11 @@ private func applyRoPE(_ x: MLXArray, rope: RoPE, offset: Int, positions: MLXArr
 final class EagleTreeKVCache: BaseKVCache {
     private var keys: MLXArray?
     private var values: MLXArray?
+    #if os(macOS)
+    let step = MacTuning.current.kvCacheStep
+    #else
     let step = 256
+    #endif
 
     override var isTrimmable: Bool { true }
 

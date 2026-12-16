@@ -73,8 +73,13 @@ public actor MLXBackend: LLMBackend {
     ) async throws {
         #if canImport(MLX) && canImport(MLXLLM) && canImport(MLXLMCommon)
         onProgress?("MLX モデル読込中...")
-        // Limit Metal cache to prevent Jetsam pressure on 12GB iPhone (configurable for tuning)
-        let cacheLimitMB = ProcessInfo.processInfo.environment["LLMJP_CACHE_LIMIT_MB"].flatMap { Int($0) } ?? 256
+        // Limit Metal cache to prevent Jetsam pressure on 12GB iPhone; scale to system RAM on macOS.
+        #if os(macOS)
+        let defaultCacheLimitMB = MacTuning.current.metalCacheLimitMB
+        #else
+        let defaultCacheLimitMB = 256
+        #endif
+        let cacheLimitMB = ProcessInfo.processInfo.environment["LLMJP_CACHE_LIMIT_MB"].flatMap { Int($0) } ?? defaultCacheLimitMB
         Memory.cacheLimit = max(32, cacheLimitMB) * 1024 * 1024
 
         let tokURL = modelDirectory.appendingPathComponent("tokenizer.json")
@@ -300,6 +305,15 @@ public actor MLXBackend: LLMBackend {
         if let explicit = requested {
             return explicit
         }
+        #if os(macOS)
+        let mac = MacTuning.current
+        let maxFP16Tokens = ProcessInfo.processInfo.environment["LLMJP_KV16_MAX_TOKENS"].flatMap { Int($0) }
+            ?? mac.fp16KVMaxTokens
+        if promptLength >= maxFP16Tokens || MemoryMonitor.currentFootprintMB() > mac.fp16KVFootprintLimitMB {
+            return 8
+        }
+        return nil
+        #else
         // Exp 9 + Exp 15: FP16 (Fused Flash Attention) is ~10-16% faster with <110 MB overhead up to 2,048 tokens;
         // switch automatically to 8-bit KV on longer contexts or under Jetsam / memory pressure.
         if let availMB = MemoryMonitor.availableMemoryMB(), availMB < 1200.0 {
@@ -309,6 +323,7 @@ public actor MLXBackend: LLMBackend {
             return 8
         }
         return nil
+        #endif
     }
 
     private func commonPrefixLength(_ a: [UInt32], _ b: [UInt32]) -> Int {
@@ -363,6 +378,25 @@ public actor MLXBackend: LLMBackend {
         // Take ownership of any cached prefix state (discards automatically on error/cancellation).
         var previousState = self.prefixCache
         self.prefixCache = nil
+        #if os(macOS)
+        if config.reusePrefixCache, config.kvBits == nil, effectiveKVBits == 8,
+           let cached = previousState, cached.kvBits == nil,
+           let old = cached.targetCaches as? [EagleTreeKVCache],
+           let cachedDraft = cached.draftCache {
+            let count = min(commonPrefixLength(cached.targetTokenIDs, promptIDs) - 1,
+                            cachedDraft.offset, old.first?.offset ?? 0)
+            if count >= 256 {
+                let converted = old.compactMap { $0.quantizedPrefix(count) }
+                if converted.count == old.count {
+                    eval(converted.flatMap { $0.innerState() })
+                    previousState = PrefixCacheState(
+                        targetTokenIDs: Array(cached.targetTokenIDs.prefix(count + 1)),
+                        kvBits: 8, targetCaches: converted, draftCache: cachedDraft
+                    )
+                }
+            }
+        }
+        #else
         if supportsExtendedKV, tuning.convertPrefix, config.reusePrefixCache, config.kvBits == nil,
            effectiveKVBits == 8, promptIDs.count >= 2048,
            let cached = previousState, cached.kvBits == nil,
@@ -381,6 +415,7 @@ public actor MLXBackend: LLMBackend {
                 }
             }
         }
+        #endif
 
         let targetCaches: [KVCache]
         let draftCache: KVCacheSimple
@@ -430,12 +465,17 @@ public actor MLXBackend: LLMBackend {
         // and 2-draft-pass T8_331 beats 3-pass T8_3211 (+8.4%) & linear (+12.2%) on Japanese prose.
         let maxAdaptiveK = 8
         let defaultTreeSpec: EagleTreeSpec = .t8_331
-        #else
-        // Exp 8 & Exp 14 (Apple M3 Pro): M=9 tile cliff (-29%) caps adaptive K at 7; HYB_T8_3211 wins overall.
-        let maxAdaptiveK = 7
-        let defaultTreeSpec: EagleTreeSpec = .t8_3211
-        #endif
         var currentK = useAdaptiveK ? 4 : max(1, fixedK)
+        #else
+        // Apple Silicon macOS (TerminalBench 2.1 tuning):
+        // M=9 tile cliff caps adaptive K at 7; 2-draft-pass T8_331 is used only below 2K context,
+        // and long contexts (>=2K) switch to linear K=2..6 to avoid +10-12 ms/tok verify overhead.
+        let maxAdaptiveK = 7
+        let defaultTreeSpec: EagleTreeSpec = .t8_331
+        var currentK = useAdaptiveK
+            ? MacTuning.current.initialAdaptiveK(promptLength: promptIDs.count, maxK: maxAdaptiveK)
+            : max(1, fixedK)
+        #endif
         var acceptedEMA: Double = 2.5
         var controller = DuoDraftController()
 
@@ -474,7 +514,14 @@ public actor MLXBackend: LLMBackend {
         }
 
         // 1. Chunked Target + Draft Prefill on non-cached suffix (Exp 15B: bounds activation RAM on 2K-8K prompts)
-        let prefillChunkSize = ProcessInfo.processInfo.environment["LLMJP_PREFILL_CHUNK"].flatMap { Int($0) } ?? tuning.chunk
+        #if os(macOS)
+        let defaultPrefillChunk = (tuning.chunk == DuoTuning.baseline.chunk)
+            ? MacTuning.current.prefillChunkSize
+            : tuning.chunk
+        #else
+        let defaultPrefillChunk = tuning.chunk
+        #endif
+        let prefillChunkSize = ProcessInfo.processInfo.environment["LLMJP_PREFILL_CHUNK"].flatMap { Int($0) } ?? defaultPrefillChunk
         var prefillPos = reuseLen
         if prefillChunkSize > 0 {
             while (promptIDs.count - prefillPos) > prefillChunkSize {
@@ -701,7 +748,14 @@ public actor MLXBackend: LLMBackend {
             let tStep0 = CFAbsoluteTimeGetCurrent()
             let remaining = config.maxNewTokens - metrics.generatedTokens
 
+            #if os(macOS)
+            let treeContextAllowed = (treeEnv != nil)
+                || ((treeTargetCaches?.first?.offset ?? 0) < MacTuning.current.treeMaxContextOffset)
+            let useTreeThisStep = isGreedy && treeSpec != nil && treeTargetCaches != nil
+                && remaining >= 4 && inTreeMode && treeContextAllowed
+            #else
             let useTreeThisStep = isGreedy && treeSpec != nil && treeTargetCaches != nil && remaining >= 4 && inTreeMode
+            #endif
 
             if useTreeThisStep, let tree = treeSpec, let treeCaches = treeTargetCaches {
                 // Exp 14: GPU-Resident EAGLE-3 Tree Attention Verification
@@ -815,6 +869,20 @@ public actor MLXBackend: LLMBackend {
 
                 if useAdaptiveK {
                     acceptedEMA = 0.5 * acceptedEMA + 0.5 * Double(nAcc)
+                    #if os(macOS)
+                    if isHybridTree && (nAcc >= tree.maxDepth || acceptedEMA >= 2.3) {
+                        inTreeMode = false
+                        currentK = min(maxAdaptiveK, 5)
+                    } else {
+                        currentK = MacTuning.current.nextAdaptiveK(
+                            currentK: currentK,
+                            accepted: nAcc,
+                            ema: acceptedEMA,
+                            contextOffset: targetBaseOffset,
+                            maxK: maxAdaptiveK
+                        )
+                    }
+                    #else
                     if isHybridTree && (nAcc >= tree.maxDepth || acceptedEMA >= 2.3) {
                         inTreeMode = false
                         currentK = maxAdaptiveK
@@ -825,6 +893,7 @@ public actor MLXBackend: LLMBackend {
                     } else {
                         currentK = 4
                     }
+                    #endif
                 }
 
                 let tStep2 = CFAbsoluteTimeGetCurrent()
@@ -1029,6 +1098,19 @@ public actor MLXBackend: LLMBackend {
 
             if useAdaptiveK {
                 acceptedEMA = 0.5 * acceptedEMA + 0.5 * Double(nAcc)
+                #if os(macOS)
+                let ctxOffset = targetCaches.first?.offset ?? 0
+                if isHybridTree && ctxOffset < MacTuning.current.treeMaxContextOffset && acceptedEMA < 2.2 && nAcc <= 1 {
+                    inTreeMode = true
+                }
+                currentK = MacTuning.current.nextAdaptiveK(
+                    currentK: currentK,
+                    accepted: nAcc,
+                    ema: acceptedEMA,
+                    contextOffset: ctxOffset,
+                    maxK: maxAdaptiveK
+                )
+                #else
                 if isHybridTree && acceptedEMA < 2.2 && nAcc <= 1 {
                     inTreeMode = true
                 }
@@ -1041,6 +1123,7 @@ public actor MLXBackend: LLMBackend {
                 } else {
                     currentK = 4
                 }
+                #endif
             }
 
             if !isGreedy, useAdaptiveK, tuning.draft != .baseline {
