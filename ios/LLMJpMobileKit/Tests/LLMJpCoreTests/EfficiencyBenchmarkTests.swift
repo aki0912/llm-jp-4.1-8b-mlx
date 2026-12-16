@@ -2,8 +2,9 @@ import Foundation
 import Testing
 @testable import LLMJpCore
 
-/// Standardized Swift Release benchmark suite for PLAN.md Experiments 6–11.
+/// Standardized Swift Release benchmark suite for PLAN.md Experiments 6–16.
 /// Skips automatically unless `LLMJP_RUN_BENCH=1` and `LLMJP_TEST_MODEL_DIR` are set.
+@Suite(.serialized)
 struct EfficiencyBenchmarkTests {
     private static func fnv1a64(_ text: String) -> String {
         var hash: UInt64 = 0xcbf29ce484222325
@@ -329,6 +330,257 @@ struct EfficiencyBenchmarkTests {
             n3.metrics.ttftMs, c3.metrics.ttftMs, n3.metrics.ttftMs / max(1.0, c3.metrics.ttftMs), c3.metrics.reusedPromptTokens, c3.metrics.promptTokens,
             n1.hash == c1.hash ? 1 : 0, n2.hash == c2.hash ? 1 : 0, n3.hash == c3.hash ? 1 : 0
         ), stderr)
+
+        await backend.unload()
+    }
+
+    @Test
+    func exp13StochasticBench() async throws {
+        guard ProcessInfo.processInfo.environment["LLMJP_RUN_EXP13"] == "1" else { return }
+        guard let modelPath = ProcessInfo.processInfo.environment["LLMJP_TEST_MODEL_DIR"], !modelPath.isEmpty else {
+            return
+        }
+        let backend = MLXBackend()
+        try await backend.load(modelDirectory: URL(fileURLWithPath: modelPath, isDirectory: true))
+
+        // Warmup
+        _ = try await runCase(
+            label: "warmup",
+            backend: backend,
+            messages: [ChatMessagePayload(role: "user", content: "こんにちは")],
+            config: GenerationConfig(maxNewTokens: 24, temperature: 0.6, topP: 0.95, reasoningEffort: .off, kvBits: nil, useEagle3: true)
+        )
+
+        let cases: [(String, ReasoningEffort, Int, String)] = [
+            ("stoch_math", .low, 256, "二次方程式 x^2 - 7x + 12 = 0 の解をすべて求めてください。"),
+            ("stoch_jp", .off, 128, "日本の四季の特徴を、各行「- 」で始まるちょうど3行の箇条書きで簡潔にまとめてください。"),
+            ("stoch_code", .low, 256, "Pythonで昇順ソート済みリスト arr から target のインデックスを返す関数 binary_search(arr, target)（無ければ -1）を書いてください。説明や使用例は省き、Pythonコードブロックのみで簡潔に出力してください。"),
+            ("stoch_keigo", .low, 256, "「お疲れ様です」と「ご苦労様です」の違いを、ビジネスメールでの使い分け例を2つ交えて簡潔に説明してください。"),
+        ]
+
+        var totalWall = 0.0
+        var totalTok = 0
+        for (cname, eff, maxT, prompt) in cases {
+            let cfg = GenerationConfig(
+                maxNewTokens: maxT, temperature: 0.6, topP: 0.95,
+                reasoningEffort: eff, kvBits: nil, useEagle3: true,
+                adaptiveDraftK: true, reusePrefixCache: true
+            )
+            let r = try await runCase(
+                label: cname,
+                backend: backend,
+                messages: [ChatMessagePayload(role: "user", content: prompt)],
+                config: cfg
+            )
+            totalWall += r.wallMs
+            totalTok += r.metrics.generatedTokens
+            if cname == "stoch_math" {
+                #expect(r.answer.contains("3") && r.answer.contains("4"))
+            } else if cname == "stoch_code" {
+                #expect(r.answer.contains("def binary_search"))
+            }
+        }
+        let mode = ProcessInfo.processInfo.environment["LLMJP_LEGACY_STOCH_CPU"] == "1" ? "LEGACY_CPU" : "GPU_RESIDENT"
+        fputs(String(
+            format: "[EXP13 SUMMARY] %@ | totalWall=%7.1f ms | totalTok=%d | eff=%.1f t/s\n",
+            mode, totalWall, totalTok, Double(totalTok) / (totalWall / 1000.0)
+        ), stderr)
+
+        await backend.unload()
+    }
+
+    @Test
+    func exp14TreeAttentionBench() async throws {
+        guard ProcessInfo.processInfo.environment["LLMJP_RUN_EXP14"] == "1" else { return }
+        guard let modelPath = ProcessInfo.processInfo.environment["LLMJP_TEST_MODEL_DIR"], !modelPath.isEmpty else {
+            return
+        }
+        let backend = MLXBackend()
+        try await backend.load(modelDirectory: URL(fileURLWithPath: modelPath, isDirectory: true))
+
+        // Warmup
+        unsetenv("LLMJP_EAGLE3_TREE")
+        _ = try await runCase(
+            label: "warmup",
+            backend: backend,
+            messages: [ChatMessagePayload(role: "user", content: "こんにちは")],
+            config: GenerationConfig(maxNewTokens: 24, temperature: 0.0, topP: 1.0, reasoningEffort: .off, kvBits: nil, useEagle3: true)
+        )
+
+        let cases: [(String, ReasoningEffort, Int, String)] = [
+            ("jp_3lines", .off, 128, "日本の四季の特徴を、各行「- 」で始まるちょうど3行の箇条書きで簡潔にまとめてください。"),
+            ("math_quad", .low, 256, "二次方程式 x^2 - 7x + 12 = 0 の解をすべて求めてください。"),
+            ("code_bsearch", .low, 256, "Pythonで昇順ソート済みリスト arr から target のインデックスを返す関数 binary_search(arr, target)（無ければ -1）を書いてください。説明や使用例は省き、Pythonコードブロックのみで簡潔に出力してください。"),
+            ("unseen_keigo", .low, 256, "「お疲れ様です」と「ご苦労様です」の違いを、ビジネスメールでの使い分け例を2つ交えて簡潔に説明してください。"),
+        ]
+
+        let modes: [(String, String?)] = [
+            ("ADAPT47", nil),
+            ("T8_3211", "t8_3211"),
+            ("HYB_T8_331", "hybrid_t8_331"),
+            ("HYB_T8_2221", "hybrid_t8_2221"),
+            ("HYB_T8_3211", "hybrid_t8_3211"),
+        ]
+
+        var baselineHashes: [String: String] = [:]
+
+        for (modeName, envVal) in modes {
+            if let envVal {
+                setenv("LLMJP_EAGLE3_TREE", envVal, 1)
+            } else {
+                unsetenv("LLMJP_EAGLE3_TREE")
+            }
+            var totalWall = 0.0
+            var totalTok = 0
+            var allHashMatch = true
+            fputs("\n--- Exp 14 Mode: \(modeName) ---\n", stderr)
+            for (cname, eff, maxT, prompt) in cases {
+                let cfg = GenerationConfig(
+                    maxNewTokens: maxT, temperature: 0.0, topP: 1.0,
+                    reasoningEffort: eff, kvBits: nil, useEagle3: true,
+                    adaptiveDraftK: true, reusePrefixCache: true
+                )
+                let r = try await runCase(
+                    label: "\(modeName)_\(cname)",
+                    backend: backend,
+                    messages: [ChatMessagePayload(role: "user", content: prompt)],
+                    config: cfg
+                )
+                totalWall += r.wallMs
+                totalTok += r.metrics.generatedTokens
+                if modeName == "ADAPT47" {
+                    baselineHashes[cname] = r.hash
+                } else if baselineHashes[cname] != r.hash {
+                    allHashMatch = false
+                    fputs("[EXP14 HASH MISMATCH] mode=\(modeName) case=\(cname) expected=\(baselineHashes[cname] ?? "") got=\(r.hash)\n", stderr)
+                }
+            }
+            let padMode = modeName.padding(toLength: 12, withPad: " ", startingAt: 0)
+            fputs(String(
+                format: "[EXP14 SUMMARY] %@ | totalWall=%7.1f ms | totalTok=%d | eff=%5.1f t/s | hashOK=%d\n",
+                padMode, totalWall, totalTok, Double(totalTok) / (totalWall / 1000.0), allHashMatch ? 1 : 0
+            ), stderr)
+            #expect(allHashMatch == true)
+        }
+
+        unsetenv("LLMJP_EAGLE3_TREE")
+        await backend.unload()
+    }
+
+    @Test
+    func exp15And16Tests() async throws {
+        guard ProcessInfo.processInfo.environment["LLMJP_RUN_EXP15_16"] == "1" else { return }
+        guard let modelPath = ProcessInfo.processInfo.environment["LLMJP_TEST_MODEL_DIR"], !modelPath.isEmpty else {
+            return
+        }
+        let backend = MLXBackend()
+        try await backend.load(modelDirectory: URL(fileURLWithPath: modelPath, isDirectory: true))
+
+        // Warmup Metal shaders
+        _ = try await runCase(
+            label: "warmup",
+            backend: backend,
+            messages: [ChatMessagePayload(role: "user", content: "こんにちは")],
+            config: GenerationConfig(maxNewTokens: 16, temperature: 0.0, topP: 1.0, reasoningEffort: .off)
+        )
+
+        // === Exp 15A: System Prompt Pre-warm (Cold Turn-1 vs Pre-warmed Turn-1) ===
+        fputs("\n=== Exp 15A: System Prompt Pre-warm ===\n", stderr)
+        let qTurn1 = "日本の首都はどこですか？1文で簡潔に答えてください。"
+        let cfgLow = GenerationConfig(maxNewTokens: 128, temperature: 0.0, topP: 1.0, reasoningEffort: .low)
+        await backend.resetPrefixCache()
+        let coldT1 = try await runCase(
+            label: "exp15a_cold_t1",
+            backend: backend,
+            messages: [ChatMessagePayload(role: "user", content: qTurn1)],
+            config: cfgLow
+        )
+        await backend.resetPrefixCache()
+        let pw0 = CFAbsoluteTimeGetCurrent()
+        try await backend.prewarmSystemPrompt(reasoning: .low)
+        let pwMs = (CFAbsoluteTimeGetCurrent() - pw0) * 1000.0
+        let warmT1 = try await runCase(
+            label: "exp15a_prewarm_t1",
+            backend: backend,
+            messages: [ChatMessagePayload(role: "user", content: qTurn1)],
+            config: cfgLow
+        )
+        fputs(String(
+            format: "[EXP15A SUMMARY] prewarm=%.1f ms | Turn1 TTFT: %.1f ms -> %.1f ms (%.2fx faster, reused %d tok) | hashMatch=%d\n",
+            pwMs, coldT1.metrics.ttftMs, warmT1.metrics.ttftMs,
+            coldT1.metrics.ttftMs / max(1.0, warmT1.metrics.ttftMs),
+            warmT1.metrics.reusedPromptTokens,
+            coldT1.hash == warmT1.hash ? 1 : 0
+        ), stderr)
+        #expect(warmT1.metrics.reusedPromptTokens >= 75)
+        #expect(warmT1.hash == coldT1.hash)
+        #expect(warmT1.metrics.ttftMs < coldT1.metrics.ttftMs * 0.5)
+
+        // === Exp 15B: Chunked Prefill (512 vs Unchunked on ~3,500-token long prompt) ===
+        fputs("\n=== Exp 15B: Chunked Prefill (~3,500 tok) ===\n", stderr)
+        let filler = "人工知能とモバイル端末上のローカル推論技術は日々進歩しており、プライバシー保護と低遅延を両立できます。"
+        let long3500 = String(repeating: filler, count: 150) + "\n上の文章の主題を1文で要約してください。"
+        let cfgLong = GenerationConfig(maxNewTokens: 32, temperature: 0.0, topP: 1.0, reasoningEffort: .off, reusePrefixCache: false)
+
+        await backend.resetPrefixCache()
+        setenv("LLMJP_PREFILL_CHUNK", "0", 1)
+        let unchunked = try await runCase(
+            label: "exp15b_unchunked_3.5k",
+            backend: backend,
+            messages: [ChatMessagePayload(role: "user", content: long3500)],
+            config: cfgLong
+        )
+        await backend.resetPrefixCache()
+        setenv("LLMJP_PREFILL_CHUNK", "512", 1)
+        let chunked = try await runCase(
+            label: "exp15b_chunk512_3.5k",
+            backend: backend,
+            messages: [ChatMessagePayload(role: "user", content: long3500)],
+            config: cfgLong
+        )
+        unsetenv("LLMJP_PREFILL_CHUNK")
+        fputs(String(
+            format: "[EXP15B SUMMARY] pTok=%d | Unchunked: TTFT=%.1f ms RAM=%.0f MB | Chunk512: TTFT=%.1f ms RAM=%.0f MB (delta=%.0f MB) | hashMatch=%d\n",
+            chunked.metrics.promptTokens,
+            unchunked.metrics.ttftMs, unchunked.metrics.memoryFootprintMB,
+            chunked.metrics.ttftMs, chunked.metrics.memoryFootprintMB,
+            chunked.metrics.memoryFootprintMB - unchunked.metrics.memoryFootprintMB,
+            unchunked.hash == chunked.hash ? 1 : 0
+        ), stderr)
+        #expect(unchunked.hash == chunked.hash)
+
+        // === Exp 16: Thinking Budget (maxThinkingTokens forced transition to final) ===
+        fputs("\n=== Exp 16: Thinking Budget (reasoning=high, maxNewTokens=256) ===\n", stderr)
+        let hardPrompt = "1から100までの整数のうち、3の倍数でも5の倍数でもない数の総和を求めてください。最後に答えの数値だけを明記してください。"
+        let cfgNoBudget = GenerationConfig(
+            maxNewTokens: 256, temperature: 0.0, topP: 1.0,
+            reasoningEffort: .high, maxThinkingTokens: nil
+        )
+        let cfgWithBudget = GenerationConfig(
+            maxNewTokens: 256, temperature: 0.0, topP: 1.0,
+            reasoningEffort: .high, maxThinkingTokens: 96
+        )
+        let noBud = try await runCase(
+            label: "exp16_high_no_budget",
+            backend: backend,
+            messages: [ChatMessagePayload(role: "user", content: hardPrompt)],
+            config: cfgNoBudget
+        )
+        let withBud = try await runCase(
+            label: "exp16_high_budget96",
+            backend: backend,
+            messages: [ChatMessagePayload(role: "user", content: hardPrompt)],
+            config: cfgWithBudget
+        )
+        fputs(String(
+            format: "[EXP16 SUMMARY] NoBudget: think=%d ans=%d (len=%d) | Budget96: think=%d ans=%d (len=%d) ansPreview=%@\n",
+            noBud.metrics.thinkingTokens, noBud.metrics.answerTokens, noBud.answer.count,
+            withBud.metrics.thinkingTokens, withBud.metrics.answerTokens, withBud.answer.count,
+            String(withBud.answer.replacingOccurrences(of: "\n", with: " ").prefix(120))
+        ), stderr)
+        #expect(withBud.metrics.thinkingTokens <= 105)
+        #expect(withBud.metrics.answerTokens > 0)
+        #expect(!withBud.answer.isEmpty)
 
         await backend.unload()
     }

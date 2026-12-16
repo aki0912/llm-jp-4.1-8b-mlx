@@ -29,8 +29,13 @@ public struct GenerationConfig: Sendable {
     public var draftTokens: Int?
     /// Dynamically adapt EAGLE-3 draft count K in [4, 7] based on recent accepted tokens (default: true).
     public var adaptiveDraftK: Bool
+    /// Use Hybrid EAGLE-3 Tree Attention (`T8_3211` + Linear `K=7`) for Greedy FP16 decode (default: true).
+    public var useTreeAttention: Bool
     /// Reuse matching prompt prefix KV cache across multi-turn chats (default: true).
     public var reusePrefixCache: Bool
+    /// Optional thinking token budget (`analysis` channel). When reached, forces a clean Harmony transition
+    /// into `<|channel|>final<|message|>` so the model always finishes with an answer (nil = unlimited).
+    public var maxThinkingTokens: Int?
 
     public init(
         maxNewTokens: Int = 1024,
@@ -41,7 +46,9 @@ public struct GenerationConfig: Sendable {
         useEagle3: Bool = true,
         draftTokens: Int? = nil,
         adaptiveDraftK: Bool = true,
-        reusePrefixCache: Bool = true
+        useTreeAttention: Bool = true,
+        reusePrefixCache: Bool = true,
+        maxThinkingTokens: Int? = nil
     ) {
         self.maxNewTokens = maxNewTokens
         self.temperature = temperature
@@ -51,7 +58,9 @@ public struct GenerationConfig: Sendable {
         self.useEagle3 = useEagle3
         self.draftTokens = draftTokens
         self.adaptiveDraftK = adaptiveDraftK
+        self.useTreeAttention = useTreeAttention
         self.reusePrefixCache = reusePrefixCache
+        self.maxThinkingTokens = maxThinkingTokens
     }
 }
 
@@ -116,5 +125,14 @@ public enum MemoryMonitor {
         }
         guard kerr == KERN_SUCCESS else { return 0 }
         return Double(info.phys_footprint) / (1024.0 * 1024.0)
+    }
+
+    /// Returns remaining Jetsam memory headroom in MB on iOS (`os_proc_available_memory`), or `nil` on macOS.
+    public static func availableMemoryMB() -> Double? {
+        #if os(iOS)
+        return Double(os_proc_available_memory()) / (1024.0 * 1024.0)
+        #else
+        return nil
+        #endif
     }
 }

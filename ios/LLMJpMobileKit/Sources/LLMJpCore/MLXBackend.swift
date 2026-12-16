@@ -144,6 +144,62 @@ public actor MLXBackend: LLMBackend {
         #endif
     }
 
+    /// Pre-warms the Harmony system (+ optional developer) prompt into the prefix KV cache
+    /// so even Turn 1 achieves sub-100 ms TTFT. Covers both `.low` and `.off` reasoning modes.
+    public func prewarmSystemPrompt(
+        reasoning: ReasoningEffort = .low,
+        systemPrompt: String? = nil,
+        kvBits: Int? = nil
+    ) async throws {
+        #if canImport(MLX) && canImport(MLXLLM) && canImport(MLXLMCommon)
+        guard let tokenizer, let target = eagleTarget else { return }
+        var msgs: [ChatMessagePayload] = []
+        if let systemPrompt, !systemPrompt.isEmpty {
+            msgs.append(ChatMessagePayload(role: "system", content: systemPrompt))
+        }
+        let opts = ChatFormatOptionsPayload(reasoningEffort: reasoning, addGenerationPrompt: false)
+        let prefixText = try tokenizer.formatChat(messages: msgs, options: opts)
+        let prefixIDs = tokenizer.encode(prefixText, addSpecialTokens: false)
+        guard prefixIDs.count >= 4 else { return }
+
+        let effectiveKVBits = resolveEffectiveKVBits(requested: kvBits, promptLength: prefixIDs.count)
+        let targetCaches = target.makeCaches(kvBits: effectiveKVBits)
+        let arr = MLXArray(prefixIDs.map { Int32($0) }).reshaped([1, prefixIDs.count])
+
+        if let draft = eagleDraft {
+            let aux = target.forwardAuxOnly(arr, cache: targetCaches, auxAfterLayers: draft.auxLayerSet)
+            let draftCache = KVCacheSimple()
+            // Draft ingests prefixIDs[1...] paired with aux[0..<(P-1)] so offset == P - 1
+            let draftInIDs = Array(prefixIDs[1...])
+            let draftArr = MLXArray(draftInIDs.map { Int32($0) }).reshaped([1, draftInIDs.count])
+            let draftEmbeds = target.embed(draftArr)
+            let projAux = draft.projectAux(aux[0..., 0..<(prefixIDs.count - 1), 0...])
+            draft.stepNoLogits(inputsEmbeds: draftEmbeds, hiddenStates: projAux, cache: draftCache)
+            var evalList: [MLXArray] = []
+            for c in targetCaches { evalList.append(contentsOf: c.innerState()) }
+            evalList.append(contentsOf: draftCache.innerState())
+            eval(evalList)
+            self.prefixCache = PrefixCacheState(
+                targetTokenIDs: prefixIDs,
+                kvBits: effectiveKVBits,
+                targetCaches: targetCaches,
+                draftCache: draftCache
+            )
+        } else {
+            _ = target.forward(arr, cache: targetCaches, lastOnly: true)
+            var evalList: [MLXArray] = []
+            for c in targetCaches { evalList.append(contentsOf: c.innerState()) }
+            eval(evalList)
+            self.prefixCache = PrefixCacheState(
+                targetTokenIDs: prefixIDs,
+                kvBits: effectiveKVBits,
+                targetCaches: targetCaches,
+                draftCache: nil
+            )
+        }
+        #endif
+    }
+
     public func generate(
         messages: [ChatMessagePayload],
         config: GenerationConfig,
@@ -215,8 +271,11 @@ public actor MLXBackend: LLMBackend {
         if let explicit = requested {
             return explicit
         }
-        // Exp 9: FP16 (Fused Flash Attention) is ~10-16% faster with <110 MB overhead up to 2,048 tokens;
-        // switch automatically to 8-bit KV on longer contexts or under memory pressure (12GB iPhone Jetsam guard).
+        // Exp 9 + Exp 15: FP16 (Fused Flash Attention) is ~10-16% faster with <110 MB overhead up to 2,048 tokens;
+        // switch automatically to 8-bit KV on longer contexts or under Jetsam / memory pressure.
+        if let availMB = MemoryMonitor.availableMemoryMB(), availMB < 1200.0 {
+            return 8
+        }
         if promptLength >= 2048 || MemoryMonitor.currentFootprintMB() > 5400.0 {
             return 8
         }
@@ -306,6 +365,9 @@ public actor MLXBackend: LLMBackend {
         var currentK = useAdaptiveK ? 4 : max(1, fixedK)
         var acceptedEMA: Double = 2.5
 
+        var inAnalysis = false
+        var forcedFinalInjected = false
+
         func emitToken(_ tokenID: UInt32) -> Bool {
             if firstTokenTime == nil {
                 firstTokenTime = CFAbsoluteTimeGetCurrent()
@@ -315,15 +377,20 @@ public actor MLXBackend: LLMBackend {
             metrics.generatedTokens += 1
             let elapsedDecode = max(0.0001, CFAbsoluteTimeGetCurrent() - decodeStart)
             metrics.decodeTokensPerSecond = Double(metrics.generatedTokens) / elapsedDecode
-            metrics.memoryFootprintMB = MemoryMonitor.currentFootprintMB()
 
             let event = parser.push(tokenID: tokenID)
             switch event {
             case .delta(let ch, _):
-                if ch == .analysis { metrics.thinkingTokens += 1 }
-                else if ch == .final { metrics.answerTokens += 1 }
+                if ch == .analysis {
+                    inAnalysis = true
+                    metrics.thinkingTokens += 1
+                } else if ch == .final {
+                    inAnalysis = false
+                    metrics.answerTokens += 1
+                }
                 onEvent(event, metrics)
             case .messageEnd(let ch, let isReturn, let isCall):
+                if ch == .analysis { inAnalysis = false }
                 onEvent(event, metrics)
                 if isReturn || isCall || ch == .final { return true }
             case .none:
@@ -332,9 +399,39 @@ public actor MLXBackend: LLMBackend {
             return tokenizer.eosTokenIDs.contains(tokenID)
         }
 
-        // 1. Target prefill on non-cached suffix (captures aux hidden states; lm_head at last position only)
-        let prefillSlice = reuseLen > 0 ? Array(promptIDs[reuseLen...]) : promptIDs
-        let promptArray = MLXArray(prefillSlice.map { Int32($0) }).reshaped([1, prefillSlice.count])
+        // 1. Chunked Target + Draft Prefill on non-cached suffix (Exp 15B: bounds activation RAM on 2K-8K prompts)
+        let prefillChunkSize = ProcessInfo.processInfo.environment["LLMJP_PREFILL_CHUNK"].flatMap { Int($0) } ?? 512
+        var prefillPos = reuseLen
+        if prefillChunkSize > 0 {
+            while (promptIDs.count - prefillPos) > prefillChunkSize {
+                try Task.checkCancellation()
+                let chunkEnd = prefillPos + prefillChunkSize
+                let chunkTargetArr = MLXArray(promptIDs[prefillPos..<chunkEnd].map { Int32($0) })
+                    .reshaped([1, chunkEnd - prefillPos])
+                let chunkAux = target.forwardAuxOnly(
+                    chunkTargetArr,
+                    cache: targetCaches,
+                    auxAfterLayers: draft.auxLayerSet
+                )
+                let chunkDraftArr = MLXArray(promptIDs[(prefillPos + 1)..<(chunkEnd + 1)].map { Int32($0) })
+                    .reshaped([1, chunkEnd - prefillPos])
+                let chunkDraftEmbeds = target.embed(chunkDraftArr)
+                let chunkProjAux = draft.projectAux(chunkAux)
+                draft.stepNoLogits(
+                    inputsEmbeds: chunkDraftEmbeds,
+                    hiddenStates: chunkProjAux,
+                    cache: draftCache
+                )
+                var chunkEval: [MLXArray] = []
+                for c in targetCaches { chunkEval.append(contentsOf: c.innerState()) }
+                chunkEval.append(contentsOf: draftCache.innerState())
+                eval(chunkEval)
+                prefillPos = chunkEnd
+            }
+        }
+
+        let finalPrefillSlice = prefillPos > 0 ? Array(promptIDs[prefillPos...]) : promptIDs
+        let promptArray = MLXArray(finalPrefillSlice.map { Int32($0) }).reshaped([1, finalPrefillSlice.count])
         let (prefillLogits, prefillAux) = target.forwardWithAux(
             promptArray,
             cache: targetCaches,
@@ -355,6 +452,7 @@ public actor MLXBackend: LLMBackend {
         }
 
         var verifiedTargetSeq = promptIDs // exact tokens stored in targetCaches[0..offset]
+        metrics.memoryFootprintMB = MemoryMonitor.currentFootprintMB()
 
         if emitToken(firstTokenID) || metrics.generatedTokens >= config.maxNewTokens {
             if config.reusePrefixCache {
@@ -369,8 +467,8 @@ public actor MLXBackend: LLMBackend {
         }
         onProgress?("MLX + EAGLE-3 生成中...")
 
-        // 2. Draft prefill on non-cached suffix: shifted left by 1 (prompt[(reuseLen+1)...] + [firstTokenID])
-        var draftInIDs: [UInt32] = (reuseLen + 1) < promptIDs.count ? Array(promptIDs[(reuseLen + 1)...]) : []
+        // 2. Final chunk Draft prefill: shifted left by 1 (prompt[(prefillPos+1)...] + [firstTokenID])
+        var draftInIDs: [UInt32] = (prefillPos + 1) < promptIDs.count ? Array(promptIDs[(prefillPos + 1)...]) : []
         draftInIDs.append(firstTokenID)
         let draftInArr = MLXArray(draftInIDs.map { Int32($0) }).reshaped([1, draftInIDs.count])
         let draftEmbeds = target.embed(draftInArr)
@@ -382,6 +480,7 @@ public actor MLXBackend: LLMBackend {
             lastOnly: true
         )
         var lastDraftH = prefillDraftH
+        var lastDraftLogits = prefillDraftLogits
         var nextDraftLocalGPU: MLXArray
         var nextDraftTargetGPU: MLXArray
         var nextDraftProbsGPU: MLXArray? = nil
@@ -402,6 +501,28 @@ public actor MLXBackend: LLMBackend {
             nextDraftProbsGPU = dProbsArr
         }
 
+        let treeEnv = ProcessInfo.processInfo.environment["LLMJP_EAGLE3_TREE"]?.lowercased()
+        let treeSpec: EagleTreeSpec? = {
+            if let treeEnv {
+                switch treeEnv {
+                case "off", "none", "0": return nil
+                case "t8_232", "hybrid_t8_232": return .t8_232
+                case "t8_331", "hybrid_t8_331": return .t8_331
+                case "t8_2221", "hybrid_t8_2221": return .t8_2221
+                case "t8_3211", "hybrid_t8_3211", "hybrid": return .t8_3211
+                case "t16", "hybrid_t16": return .t16
+                default: return nil
+                }
+            }
+            return (config.useTreeAttention && useAdaptiveK) ? .t8_3211 : nil
+        }()
+        let isHybridTree: Bool = {
+            if let treeEnv { return treeEnv.hasPrefix("hybrid") }
+            return treeSpec != nil
+        }()
+        let treeTargetCaches = targetCaches as? [EagleTreeKVCache]
+        var inTreeMode = (treeSpec != nil && !isHybridTree)
+
         var lastAcceptedToken = firstTokenID
         var totalDrafted = 0
         var totalAccepted = 0
@@ -410,11 +531,297 @@ public actor MLXBackend: LLMBackend {
         var tVerifySum = 0.0
         var tSyncSum = 0.0
 
+        /// Exp 16: Forces a clean Harmony transition from `analysis` into `final` when `maxThinkingTokens` is reached.
+        /// Keeps targetCaches, draftCache, verifiedTargetSeq, and HarmonyStreamParser 100% synchronized.
+        func forceTransitionToFinal(
+            emitIdx: Int,
+            acceptedChunk: [UInt32],
+            acceptedAux: MLXArray,
+            draftBaseOffset: Int
+        ) -> Bool {
+            forcedFinalInjected = true
+            inAnalysis = false
+
+            let extraTarget = (acceptedChunk.count - 1) - emitIdx
+            if extraTarget > 0 {
+                for c in targetCaches { _ = c.trim(extraTarget) }
+                verifiedTargetSeq.removeLast(extraTarget)
+            }
+
+            let trimDraft = draftCache.offset - draftBaseOffset
+            if trimDraft > 0 { _ = draftCache.trim(trimDraft) }
+            if emitIdx > 0 {
+                let prefixChunk = Array(acceptedChunk[0..<emitIdx])
+                let pArr = MLXArray(prefixChunk.map { Int32($0) }).reshaped([1, emitIdx])
+                let pEmbeds = target.embed(pArr)
+                let pAux = draft.projectAux(acceptedAux[0..., 0..<emitIdx, 0...])
+                draft.stepNoLogits(inputsEmbeds: pEmbeds, hiddenStates: pAux, cache: draftCache)
+            }
+
+            let transIDs = tokenizer.encode("<|end|><|start|>assistant<|channel|>final<|message|>", addSpecialTokens: false)
+            for tid in transIDs {
+                let ev = parser.push(tokenID: tid)
+                if case .messageEnd = ev {
+                    onEvent(ev, metrics)
+                }
+            }
+
+            var injectIn: [UInt32] = [acceptedChunk[emitIdx]]
+            injectIn.append(contentsOf: transIDs)
+            let injectArr = MLXArray(injectIn.map { Int32($0) }).reshaped([1, injectIn.count])
+            let (injLogits, injAux) = target.forwardWithAux(
+                injectArr,
+                cache: targetCaches,
+                auxAfterLayers: draft.auxLayerSet,
+                lastOnly: true
+            )
+            let nextFinalToken: UInt32
+            if isGreedy {
+                let y = argMax(injLogits[0, 0, 0...], axis: -1)
+                eval(y, injAux)
+                nextFinalToken = UInt32(y.item(Int32.self))
+            } else {
+                let probs = filteredTemperatureProbs(injLogits[0, 0, 0...], temperature: config.temperature, topP: config.topP)
+                let s = MLXRandom.categorical(log(maximum(probs, MLXArray(Float(1e-12)))))
+                eval(s, injAux)
+                nextFinalToken = UInt32(s.item(Int32.self))
+            }
+
+            verifiedTargetSeq.append(contentsOf: injectIn)
+            lastAcceptedToken = nextFinalToken
+            if emitToken(nextFinalToken) || metrics.generatedTokens >= config.maxNewTokens {
+                return true
+            }
+
+            var draftSyncIDs = transIDs
+            draftSyncIDs.append(nextFinalToken)
+            let dsArr = MLXArray(draftSyncIDs.map { Int32($0) }).reshaped([1, draftSyncIDs.count])
+            let dsEmbeds = target.embed(dsArr)
+            let dsAux = draft.projectAux(injAux)
+            let (syncH, syncLogits) = draft.step(
+                inputsEmbeds: dsEmbeds,
+                hiddenStates: dsAux,
+                cache: draftCache,
+                lastOnly: true
+            )
+            lastDraftH = syncH
+            lastDraftLogits = syncLogits
+            if isGreedy {
+                let dArg = argMax(syncLogits[0, 0, 0...], axis: -1).asType(.int32)
+                nextDraftLocalGPU = dArg.reshaped([1])
+                nextDraftTargetGPU = draft.draftToTargetGPU[dArg].reshaped([1])
+                nextDraftProbsGPU = nil
+            } else {
+                let dProbsArr = filteredTemperatureProbs(syncLogits[0, 0, 0...], temperature: config.temperature, topP: config.topP)
+                let dSample = MLXRandom.categorical(log(maximum(dProbsArr, MLXArray(Float(1e-12))))).asType(.int32)
+                nextDraftLocalGPU = dSample.reshaped([1])
+                nextDraftTargetGPU = draft.draftToTargetGPU[dSample].reshaped([1])
+                nextDraftProbsGPU = dProbsArr
+            }
+            return false
+        }
+
         // 3. GPU-Resident Speculative Decode Loop (1 CPU-GPU sync per full draft+verify step)
         while metrics.generatedTokens < config.maxNewTokens {
             try Task.checkCancellation()
             let tStep0 = CFAbsoluteTimeGetCurrent()
-            let k = min(currentK, config.maxNewTokens - metrics.generatedTokens)
+            let remaining = config.maxNewTokens - metrics.generatedTokens
+
+            let useTreeThisStep = isGreedy && treeSpec != nil && treeTargetCaches != nil && remaining >= 4 && inTreeMode
+
+            if useTreeThisStep, let tree = treeSpec, let treeCaches = treeTargetCaches {
+                // Exp 14: GPU-Resident EAGLE-3 Tree Attention Verification
+                let draftBaseOffset = draftCache.offset
+                let targetBaseOffset = treeCaches[0].offset
+
+                var nodeTokensGPU = Array(repeating: MLXArray([Int32(0)]), count: tree.nodeCount)
+                nodeTokensGPU[0] = MLXArray([Int32(lastAcceptedToken)])
+
+                let rootTopLocal = topKDescendingIndices(lastDraftLogits[0, 0, 0...], k: tree.rootFanout)
+                let rootTopTarget = draft.draftToTargetGPU[rootTopLocal]
+                for (cIdx, childNode) in tree.children[0].enumerated() {
+                    nodeTokensGPU[childNode] = rootTopTarget[cIdx..<(cIdx + 1)]
+                }
+
+                var prevLevelH: MLXArray? = nil
+                let hiddenDim = lastDraftH.dim(2)
+                for plan in tree.draftLevels {
+                    let L = plan.inputTreeNodes.count
+                    let inToks = concatenated(plan.inputTreeNodes.map { nodeTokensGPU[$0] }, axis: 0).reshaped([1, L])
+                    let inEmbeds = target.embed(inToks)
+                    let inHidden: MLXArray
+                    if plan.hiddenSourceIdx[0] == -1 {
+                        inHidden = broadcast(lastDraftH, to: [1, L, hiddenDim])
+                    } else {
+                        let srcIdx = MLXArray(plan.hiddenSourceIdx.map { Int32($0) })
+                        inHidden = take(prevLevelH!, srcIdx, axis: 1)
+                    }
+                    let dMask: MLXArray
+                    if draftBaseOffset > 0 {
+                        let pastOnes = broadcast(MLXArray(true), to: [L, draftBaseOffset])
+                        dMask = concatenated([pastOnes, plan.draftLocalMask], axis: 1)
+                            .reshaped([1, 1, L, draftBaseOffset + plan.draftLocalMask.dim(1)])
+                    } else {
+                        dMask = plan.draftLocalMask.reshaped([1, 1, L, plan.draftLocalMask.dim(1)])
+                    }
+                    let dPos = MLXArray(Array(repeating: Int32(draftBaseOffset + plan.relativeDepth), count: L))
+                    let (lvlH, lvlLogits) = draft.step(
+                        inputsEmbeds: inEmbeds,
+                        hiddenStates: inHidden,
+                        cache: draftCache,
+                        lastOnly: false,
+                        customMask: .array(dMask),
+                        positions: dPos
+                    )
+                    prevLevelH = lvlH
+                    for (row, parentNode) in plan.inputTreeNodes.enumerated() {
+                        let fanout = plan.fanoutPerInput[row]
+                        let topLocal = topKDescendingIndices(lvlLogits[0, row, 0...], k: fanout)
+                        let topTarget = draft.draftToTargetGPU[topLocal]
+                        for (cIdx, childNode) in tree.children[parentNode].enumerated() {
+                            nodeTokensGPU[childNode] = topTarget[cIdx..<(cIdx + 1)]
+                        }
+                    }
+                }
+
+                let tStep1 = CFAbsoluteTimeGetCurrent()
+                tDraftSum += (tStep1 - tStep0)
+
+                let treeTokensVec = concatenated(nodeTokensGPU, axis: 0) // [M] Int32
+                let verifyArr = treeTokensVec.reshaped([1, tree.nodeCount])
+                let tPastOnes = broadcast(MLXArray(true), to: [tree.nodeCount, targetBaseOffset])
+                let tMask = concatenated([tPastOnes, tree.targetLocalMask], axis: 1)
+                    .reshaped([1, 1, tree.nodeCount, targetBaseOffset + tree.nodeCount])
+                let tPos = tree.depthsArray + MLXArray(Int32(targetBaseOffset))
+
+                let (vLogits, vAux) = target.forwardWithAux(
+                    verifyArr,
+                    cache: targetCaches,
+                    auxAfterLayers: draft.auxLayerSet,
+                    lastOnly: false,
+                    customMask: .array(tMask),
+                    positions: tPos
+                )
+                let vPredsArr = argMax(vLogits[0], axis: -1).asType(.int32)
+                eval(treeTokensVec, vPredsArr, vAux)
+
+                let treeTokens = treeTokensVec.asArray(Int32.self).map { UInt32($0) }
+                let vPreds = vPredsArr.asArray(Int32.self).map { UInt32($0) }
+
+                var acceptedPath: [Int] = [0]
+                var acceptedDraftTokens: [UInt32] = []
+                var cur = 0
+                var bonusToken: UInt32 = vPreds[0]
+                while true {
+                    let targetNext = vPreds[cur]
+                    var matchedChild: Int? = nil
+                    for c in tree.children[cur] {
+                        if treeTokens[c] == targetNext {
+                            matchedChild = c
+                            break
+                        }
+                    }
+                    if let nextNode = matchedChild {
+                        acceptedPath.append(nextNode)
+                        acceptedDraftTokens.append(targetNext)
+                        cur = nextNode
+                    } else {
+                        bonusToken = targetNext
+                        break
+                    }
+                }
+                let nAcc = acceptedDraftTokens.count
+                metrics.memoryFootprintMB = MemoryMonitor.currentFootprintMB()
+
+                totalDrafted += (tree.nodeCount - 1)
+                totalAccepted += nAcc
+                verifySteps += 1
+                metrics.eagle3AcceptRate = Double(totalAccepted) / Double(max(1, totalDrafted))
+                metrics.eagle3TokensPerStep = Double(totalAccepted + verifySteps) / Double(max(1, verifySteps))
+
+                if useAdaptiveK {
+                    acceptedEMA = 0.5 * acceptedEMA + 0.5 * Double(nAcc)
+                    if isHybridTree && (nAcc >= tree.maxDepth || acceptedEMA >= 2.3) {
+                        inTreeMode = false
+                        currentK = 7
+                    } else if acceptedEMA >= 3.5 {
+                        currentK = 7
+                    } else if acceptedEMA >= 2.5 {
+                        currentK = 5
+                    } else {
+                        currentK = 4
+                    }
+                }
+
+                let tStep2 = CFAbsoluteTimeGetCurrent()
+                tVerifySum += (tStep2 - tStep1)
+
+                for c in treeCaches {
+                    c.compactTree(baseOffset: targetBaseOffset, relativeIndices: acceptedPath)
+                }
+                verifiedTargetSeq.append(lastAcceptedToken)
+                verifiedTargetSeq.append(contentsOf: acceptedDraftTokens)
+
+                var acceptedChunk = acceptedDraftTokens
+                acceptedChunk.append(bonusToken)
+
+                var stopped = false
+                var budgetTriggeredAt: Int? = nil
+                for (idx, tok) in acceptedChunk.enumerated() {
+                    lastAcceptedToken = tok
+                    if emitToken(tok) || metrics.generatedTokens >= config.maxNewTokens {
+                        stopped = true
+                        break
+                    }
+                    if let budget = config.maxThinkingTokens, inAnalysis, !forcedFinalInjected, metrics.thinkingTokens >= budget {
+                        budgetTriggeredAt = idx
+                        break
+                    }
+                }
+                if let hitIdx = budgetTriggeredAt {
+                    let pathIdxArr = MLXArray(acceptedPath.map { Int32($0) })
+                    let acceptedAux = take(vAux, pathIdxArr, axis: 1)
+                    if forceTransitionToFinal(
+                        emitIdx: hitIdx,
+                        acceptedChunk: acceptedChunk,
+                        acceptedAux: acceptedAux,
+                        draftBaseOffset: draftBaseOffset
+                    ) {
+                        break
+                    }
+                    continue
+                }
+                let trimDraft = draftCache.offset - draftBaseOffset
+                if trimDraft > 0 {
+                    _ = draftCache.trim(trimDraft)
+                }
+                if stopped {
+                    break
+                }
+
+                let syncArr = MLXArray(acceptedChunk.map { Int32($0) }).reshaped([1, acceptedChunk.count])
+                let syncEmbeds = target.embed(syncArr)
+                let pathIdxArr = MLXArray(acceptedPath.map { Int32($0) })
+                let syncAux = draft.projectAux(take(vAux, pathIdxArr, axis: 1))
+                let (syncH, syncLogits) = draft.step(
+                    inputsEmbeds: syncEmbeds,
+                    hiddenStates: syncAux,
+                    cache: draftCache,
+                    lastOnly: true
+                )
+                lastDraftH = syncH
+                lastDraftLogits = syncLogits
+                let dArg = argMax(syncLogits[0, 0, 0...], axis: -1).asType(.int32)
+                nextDraftLocalGPU = dArg.reshaped([1])
+                nextDraftTargetGPU = draft.draftToTargetGPU[dArg].reshaped([1])
+                nextDraftProbsGPU = nil
+
+                let tStep3 = CFAbsoluteTimeGetCurrent()
+                tSyncSum += (tStep3 - tStep2)
+                continue
+            }
+
+            let k = min(currentK, remaining)
 
             var proposedTargetsGPU: [MLXArray] = [nextDraftTargetGPU]
             var proposedLocalsGPU: [MLXArray] = [nextDraftLocalGPU]
@@ -483,7 +890,9 @@ public actor MLXBackend: LLMBackend {
                 }
                 bonusToken = vPreds[nAcc]
             } else {
-                // Lossless Leviathan et al. speculative rejection sampling (single sync for draft+verify)
+                // Lossless Leviathan et al. speculative rejection sampling.
+                // On Apple Silicon UMA, pre-sampling only the single full-accept bonus row (pMat[k])
+                // avoids a 2nd GPU sync on nAcc==k without paying k-row GPU scatter overhead.
                 let pMat = filteredTemperatureProbs2D(
                     vLogits[0],
                     temperature: config.temperature,
@@ -494,7 +903,10 @@ public actor MLXBackend: LLMBackend {
                 let pValsArr = pMat[rowIdx, proposedTargetsVec]
                 let qStacked = stacked(proposedQProbsGPU, axis: 0)
                 let qValsArr = qStacked[rowIdx, proposedLocalsVec]
-                eval(proposedTargetsVec, pValsArr, qValsArr, pMat, vAux)
+                let fullAccBonusArr = MLXRandom.categorical(
+                    log(maximum(pMat[k], MLXArray(Float(1e-12))))
+                ).asType(.int32)
+                eval(proposedTargetsVec, pValsArr, qValsArr, fullAccBonusArr, pMat, vAux)
 
                 proposedTargets = proposedTargetsVec.asArray(Int32.self).map { UInt32($0) }
                 let pVals = pValsArr.asArray(Float.self)
@@ -510,11 +922,9 @@ public actor MLXBackend: LLMBackend {
                 }
 
                 if nAcc == k {
-                    let bSample = MLXRandom.categorical(log(maximum(pMat[k], MLXArray(Float(1e-12)))))
-                    eval(bSample)
-                    bonusToken = UInt32(bSample.item(Int32.self))
+                    bonusToken = UInt32(fullAccBonusArr.item(Int32.self))
                 } else {
-                    // Residual distribution: norm(max(0, p - q_remapped)) — only copies 1 row on rejection
+                    // Residual distribution: norm(max(0, p - q_remapped)) — zero-copy UMA read of 1 row
                     let pRow = pMat[nAcc].asArray(Float.self)
                     let qVec = proposedQProbsGPU[nAcc].asArray(Float.self)
                     var residual = pRow
@@ -535,6 +945,8 @@ public actor MLXBackend: LLMBackend {
                 }
             }
 
+            metrics.memoryFootprintMB = MemoryMonitor.currentFootprintMB()
+
             totalDrafted += k
             totalAccepted += nAcc
             verifySteps += 1
@@ -543,6 +955,9 @@ public actor MLXBackend: LLMBackend {
 
             if useAdaptiveK {
                 acceptedEMA = 0.5 * acceptedEMA + 0.5 * Double(nAcc)
+                if isHybridTree && acceptedEMA < 2.2 && nAcc <= 1 {
+                    inTreeMode = true
+                }
                 if nAcc == k {
                     currentK = min(7, currentK + 2)
                 } else if acceptedEMA >= 3.5 {
@@ -574,12 +989,29 @@ public actor MLXBackend: LLMBackend {
             acceptedChunk.append(bonusToken)
 
             var stopped = false
-            for tok in acceptedChunk {
+            var budgetTriggeredAt: Int? = nil
+            for (idx, tok) in acceptedChunk.enumerated() {
                 lastAcceptedToken = tok
                 if emitToken(tok) || metrics.generatedTokens >= config.maxNewTokens {
                     stopped = true
                     break
                 }
+                if let budget = config.maxThinkingTokens, inAnalysis, !forcedFinalInjected, metrics.thinkingTokens >= budget {
+                    budgetTriggeredAt = idx
+                    break
+                }
+            }
+            if let hitIdx = budgetTriggeredAt {
+                let acceptedAux = vAux[0..., 0..<(nAcc + 1), 0...]
+                if forceTransitionToFinal(
+                    emitIdx: hitIdx,
+                    acceptedChunk: acceptedChunk,
+                    acceptedAux: acceptedAux,
+                    draftBaseOffset: draftBaseOffset
+                ) {
+                    break
+                }
+                continue
             }
             if stopped {
                 let trimDraftOnStop = draftCache.offset - draftBaseOffset
@@ -605,6 +1037,7 @@ public actor MLXBackend: LLMBackend {
                 lastOnly: true
             )
             lastDraftH = syncH
+            lastDraftLogits = syncLogits
 
             if isGreedy {
                 let dArg = argMax(syncLogits[0, 0, 0...], axis: -1).asType(.int32)
@@ -827,6 +1260,16 @@ public actor MLXBackend: LLMBackend {
     }
 
     // MARK: - Sampling Helpers (Fast GPU Min-P + Temperature Softmax)
+
+    private func topKDescendingIndices(_ logits1D: MLXArray, k: Int) -> MLXArray {
+        if k <= 1 {
+            return argMax(logits1D, axis: -1).asType(.int32).reshaped([1])
+        }
+        let cand = argPartition(-logits1D, kth: k, axis: -1)[0..<k].asType(.int32)
+        let vals = logits1D[cand]
+        let order = argSort(-vals, axis: -1)
+        return cand[order]
+    }
 
     private func filteredTemperatureProbs(
         _ logits1D: MLXArray,

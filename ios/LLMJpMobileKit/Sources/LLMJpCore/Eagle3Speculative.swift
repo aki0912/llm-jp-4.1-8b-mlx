@@ -83,6 +83,281 @@ struct Eagle3BundleConfig: Codable, Sendable {
     }
 }
 
+private struct FusedQuantizedLinearBox {
+    var layer: QuantizedLinear?
+}
+
+private func makeFusedQuantizedLinear(_ linears: [Linear]) -> QuantizedLinear? {
+    var qLinears: [QuantizedLinear] = []
+    qLinears.reserveCapacity(linears.count)
+    for l in linears {
+        guard let ql = l as? QuantizedLinear, ql.bias == nil, ql.globalScale == nil else {
+            return nil
+        }
+        qLinears.append(ql)
+    }
+    guard let first = qLinears.first else { return nil }
+    for ql in qLinears.dropFirst() {
+        guard ql.bits == first.bits,
+              ql.groupSize == first.groupSize,
+              ql.mode == first.mode,
+              (ql.biases == nil) == (first.biases == nil)
+        else { return nil }
+    }
+    let w = concatenated(qLinears.map { $0.weight }, axis: 0)
+    let s = concatenated(qLinears.map { $0.scales }, axis: 0)
+    let b: MLXArray? = first.biases != nil
+        ? concatenated(qLinears.compactMap { $0.biases }, axis: 0)
+        : nil
+    if let b {
+        eval(w, s, b)
+    } else {
+        eval(w, s)
+    }
+    return QuantizedLinear(
+        weight: w,
+        bias: nil,
+        scales: s,
+        biases: b,
+        groupSize: first.groupSize,
+        bits: first.bits,
+        mode: first.mode
+    )
+}
+
+@inline(__always)
+private func applyRoPE(_ x: MLXArray, rope: RoPE, offset: Int, positions: MLXArray?) -> MLXArray {
+    guard let positions else {
+        return rope(x, offset: offset)
+    }
+    // x: [1, nHeads, M, headDim], positions: [M] Int32 -> [M, nHeads, 1, headDim]
+    let batched = x.squeezed(axis: 0).transposed(1, 0, 2).expandedDimensions(axis: 2)
+    let rotated = rope(batched, offset: positions)
+    return rotated.squeezed(axis: 2).transposed(1, 0, 2).expandedDimensions(axis: 0)
+}
+
+/// FP16 KV cache supporting O(1) in-place compaction of accepted EAGLE-3 tree verification paths.
+final class EagleTreeKVCache: BaseKVCache {
+    private var keys: MLXArray?
+    private var values: MLXArray?
+    let step = 256
+
+    override var isTrimmable: Bool { true }
+
+    override func innerState() -> [MLXArray] {
+        [keys, values].compactMap { $0 }
+    }
+
+    override func update(keys: MLXArray, values: MLXArray) -> (MLXArray, MLXArray) {
+        let previous = self.offset
+        let reset: Bool
+        if let currentKeys = self.keys, (previous + keys.dim(2)) > currentKeys.dim(2) {
+            reset = true
+        } else {
+            reset = (self.keys == nil)
+        }
+        if reset {
+            let B = keys.dim(0)
+            let kvHeads = keys.dim(1)
+            let kHeadDim = keys.dim(3)
+            let vHeadDim = values.dim(3)
+            let nSteps = (step + keys.dim(2) - 1) / step
+            let newK = MLXArray.zeros([B, kvHeads, nSteps * step, kHeadDim], dtype: keys.dtype)
+            let newV = MLXArray.zeros([B, kvHeads, nSteps * step, vHeadDim], dtype: values.dtype)
+            if var curK = self.keys, var curV = self.values {
+                if previous % step != 0 {
+                    curK = curK[.ellipsis, ..<previous, 0...]
+                    curV = curV[.ellipsis, ..<previous, 0...]
+                }
+                self.keys = concatenated([curK, newK], axis: 2)
+                self.values = concatenated([curV, newV], axis: 2)
+            } else {
+                self.keys = newK
+                self.values = newV
+            }
+        }
+        self.offset += keys.dim(2)
+        self.keys?[.ellipsis, previous ..< self.offset, 0...] = keys
+        self.values?[.ellipsis, previous ..< self.offset, 0...] = values
+        return (
+            self.keys![.ellipsis, ..<self.offset, 0...],
+            self.values![.ellipsis, ..<self.offset, 0...]
+        )
+    }
+
+    @discardableResult
+    override func trim(_ n: Int) -> Int {
+        let trimmed = Swift.min(self.offset, n)
+        self.offset -= trimmed
+        return trimmed
+    }
+
+    /// Compacts accepted tree node slots `baseOffset + relativeIndices[i]` into `baseOffset ..< baseOffset + count` in place.
+    func compactTree(baseOffset: Int, relativeIndices: [Int]) {
+        let count = relativeIndices.count
+        var isContiguousPrefix = true
+        for (i, rel) in relativeIndices.enumerated() {
+            if i != rel {
+                isContiguousPrefix = false
+                break
+            }
+        }
+        if isContiguousPrefix {
+            self.offset = baseOffset + count
+            return
+        }
+        guard var kBuf = self.keys, var vBuf = self.values else {
+            self.offset = baseOffset + count
+            return
+        }
+        let absIdx = MLXArray(relativeIndices.map { Int32(baseOffset + $0) })
+        let gatheredK = take(kBuf, absIdx, axis: 2)
+        let gatheredV = take(vBuf, absIdx, axis: 2)
+        kBuf[.ellipsis, baseOffset ..< (baseOffset + count), 0...] = gatheredK
+        vBuf[.ellipsis, baseOffset ..< (baseOffset + count), 0...] = gatheredV
+        self.keys = kBuf
+        self.values = vBuf
+        self.offset = baseOffset + count
+    }
+}
+
+/// Static specification of an EAGLE-3 verification tree of `M` nodes (node 0 = root `lastAcceptedToken`).
+struct EagleTreeSpec: @unchecked Sendable {
+    struct DraftLevelPlan: @unchecked Sendable {
+        /// Indices into the full tree (`1..<M`) of nodes being fed into `draft.stepTree` at this level.
+        let inputTreeNodes: [Int]
+        /// For each input node, which index in the PREVIOUS draft level output (`0..<prevOutCount`) supplies its hidden state (`-1` means root `lastDraftH`).
+        let hiddenSourceIdx: [Int]
+        /// For each input node, how many Top-B children to expand from its draft logits.
+        let fanoutPerInput: [Int]
+        /// Ancestor mask `[L, prevDraftAdded + L]` over the nodes added to `draftCache` during this tree build.
+        let draftLocalMask: MLXArray
+        /// Relative depth offset (`0` for depth-1 inputs, `1` for depth-2 inputs, ...).
+        let relativeDepth: Int
+    }
+
+    let name: String
+    let parents: [Int]       // length M; parents[0] == -1
+    let depths: [Int]        // length M; depths[0] == 0
+    let children: [[Int]]    // children[u] = child node indices in descending rank order
+    let rootFanout: Int      // number of depth-1 children of root (node 0)
+    let maxDepth: Int
+    let draftLevels: [DraftLevelPlan]
+    let targetLocalMask: MLXArray // [M, M] Bool
+    let depthsArray: MLXArray     // [M] Int32
+
+    var nodeCount: Int { parents.count }
+
+    /// Builds a tree spec from `parents` (must be level-ordered by depth, parents[0] == -1).
+    init(name: String, parents: [Int]) {
+        self.name = name
+        self.parents = parents
+        let M = parents.count
+        var depths = Array(repeating: 0, count: M)
+        var children = Array(repeating: [Int](), count: M)
+        for i in 1..<M {
+            let p = parents[i]
+            precondition(p >= 0 && p < i, "Tree parents must be topologically ordered")
+            depths[i] = depths[p] + 1
+            children[p].append(i)
+        }
+        self.depths = depths
+        self.children = children
+        self.rootFanout = children[0].count
+        self.depthsArray = MLXArray(depths.map { Int32($0) })
+
+        // Precompute [M, M] Bool ancestor mask for target verification
+        var maskFlat = Array(repeating: false, count: M * M)
+        for i in 0..<M {
+            var cur = i
+            while cur >= 0 {
+                maskFlat[i * M + cur] = true
+                cur = parents[cur]
+            }
+        }
+        self.targetLocalMask = MLXArray(maskFlat).reshaped([M, M])
+
+        // Build level-by-level draft execution plans (only for nodes that have children!)
+        let maxDepth = depths.max() ?? 0
+        self.maxDepth = maxDepth
+        var plans: [DraftLevelPlan] = []
+        var draftSlotOfTreeNode = Array(repeating: -1, count: M)
+        var draftAddedCount = 0
+        var prevLevelOutputSlot = Array(repeating: -1, count: M)
+
+        if maxDepth >= 2 {
+            for d in 1..<maxDepth {
+                let inputs = (1..<M).filter { depths[$0] == d && !children[$0].isEmpty }
+                if inputs.isEmpty { break }
+                let L = inputs.count
+                let hiddenSrc = inputs.map { node -> Int in
+                    let p = parents[node]
+                    return p == 0 ? -1 : prevLevelOutputSlot[p]
+                }
+                let fanouts = inputs.map { children[$0].count }
+                for (localIdx, node) in inputs.enumerated() {
+                    draftSlotOfTreeNode[node] = draftAddedCount + localIdx
+                }
+                let cols = draftAddedCount + L
+                var dMask = Array(repeating: false, count: L * cols)
+                for (row, node) in inputs.enumerated() {
+                    var cur = node
+                    while cur > 0 {
+                        let slot = draftSlotOfTreeNode[cur]
+                        if slot >= 0 {
+                            dMask[row * cols + slot] = true
+                        }
+                        cur = parents[cur]
+                    }
+                }
+                let maskArr = MLXArray(dMask).reshaped([L, cols])
+                plans.append(DraftLevelPlan(
+                    inputTreeNodes: inputs,
+                    hiddenSourceIdx: hiddenSrc,
+                    fanoutPerInput: fanouts,
+                    draftLocalMask: maskArr,
+                    relativeDepth: d - 1
+                ))
+                for (localIdx, node) in inputs.enumerated() {
+                    prevLevelOutputSlot[node] = localIdx
+                }
+                draftAddedCount += L
+            }
+        }
+        self.draftLevels = plans
+    }
+
+    /// M=8, depth 3: 1 + 2 + 3 + 2 = 8 nodes (2 draft passes)
+    static let t8_232 = EagleTreeSpec(
+        name: "T8_232",
+        parents: [-1, 0, 0, 1, 1, 2, 3, 5]
+    )
+
+    /// M=8, depth 3: 1 + 3 + 3 + 1 = 8 nodes (2 draft passes; widest at depth 1)
+    static let t8_331 = EagleTreeSpec(
+        name: "T8_331",
+        parents: [-1, 0, 0, 0, 1, 1, 2, 4]
+    )
+
+    /// M=8, depth 4: 1 + 2 + 2 + 2 + 1 = 8 nodes (3 draft passes; deeper main path)
+    static let t8_2221 = EagleTreeSpec(
+        name: "T8_2221",
+        parents: [-1, 0, 0, 1, 2, 3, 4, 5]
+    )
+
+    /// M=8, depth 4: 1 + 3 + 2 + 1 + 1 = 8 nodes (3 draft passes; Top-3 at depth 1 + depth-4 main path)
+    static let t8_3211 = EagleTreeSpec(
+        name: "T8_3211",
+        parents: [-1, 0, 0, 0, 1, 2, 4, 6]
+    )
+
+    /// M=16, depth 5: 1 + 3 + 5 + 4 + 2 + 1 = 16 nodes (4 draft passes; wide + deep)
+    static let t16 = EagleTreeSpec(
+        name: "T16",
+        parents: [-1, 0, 0, 0, 1, 1, 2, 2, 3, 4, 4, 5, 6, 9, 10, 13]
+    )
+}
+
 // MARK: - Llama Target Model with Intermediate Aux Hidden States (for EAGLE-3)
 
 final class EagleLlamaAttention: Module {
@@ -96,6 +371,7 @@ final class EagleLlamaAttention: Module {
     @ModuleInfo(key: "v_proj") var wv: Linear
     @ModuleInfo(key: "o_proj") var wo: Linear
     let rope: RoPE
+    private var fusedQKV = FusedQuantizedLinearBox()
 
     init(_ cfg: EagleLlamaConfig) {
         self.nHeads = cfg.numAttentionHeads
@@ -111,19 +387,44 @@ final class EagleLlamaAttention: Module {
         self.rope = RoPE(dimensions: headDim, traditional: false, base: cfg.resolvedRopeTheta)
     }
 
+    func fuseQKVIfQuantized() {
+        guard let fused = makeFusedQuantizedLinear([wq, wk, wv]) else { return }
+        fusedQKV.layer = fused
+        let tiny = Linear(weight: MLXArray.zeros([1, 1], dtype: .float16))
+        self.update(modules: ModuleChildren.unflattened([
+            "q_proj": tiny,
+            "k_proj": tiny,
+            "v_proj": tiny,
+        ]))
+    }
+
     func callAsFunction(
         _ x: MLXArray,
         mask: MLXFast.ScaledDotProductAttentionMaskMode,
-        cache: KVCache?
+        cache: KVCache?,
+        positions: MLXArray? = nil
     ) -> MLXArray {
         let (B, L) = (x.dim(0), x.dim(1))
-        var q = wq(x).reshaped(B, L, nHeads, headDim).transposed(0, 2, 1, 3)
-        var k = wk(x).reshaped(B, L, nKVHeads, headDim).transposed(0, 2, 1, 3)
-        let v = wv(x).reshaped(B, L, nKVHeads, headDim).transposed(0, 2, 1, 3)
+        var q: MLXArray
+        var k: MLXArray
+        let v: MLXArray
+        if let qkv = fusedQKV.layer {
+            let proj = qkv(x)
+            let qDim = nHeads * headDim
+            let kvDim = nKVHeads * headDim
+            let parts = split(proj, indices: [qDim, qDim + kvDim], axis: -1)
+            q = parts[0].reshaped(B, L, nHeads, headDim).transposed(0, 2, 1, 3)
+            k = parts[1].reshaped(B, L, nKVHeads, headDim).transposed(0, 2, 1, 3)
+            v = parts[2].reshaped(B, L, nKVHeads, headDim).transposed(0, 2, 1, 3)
+        } else {
+            q = wq(x).reshaped(B, L, nHeads, headDim).transposed(0, 2, 1, 3)
+            k = wk(x).reshaped(B, L, nKVHeads, headDim).transposed(0, 2, 1, 3)
+            v = wv(x).reshaped(B, L, nKVHeads, headDim).transposed(0, 2, 1, 3)
+        }
 
         let offset = cache?.offset ?? 0
-        q = rope(q, offset: offset)
-        k = rope(k, offset: offset)
+        q = applyRoPE(q, rope: rope, offset: offset, positions: positions)
+        k = applyRoPE(k, rope: rope, offset: offset, positions: positions)
 
         let out = eagleAttentionWithCacheUpdate(
             queries: q,
@@ -144,6 +445,7 @@ final class EagleLlamaMLP: Module {
     @ModuleInfo(key: "gate_proj") var gate: Linear
     @ModuleInfo(key: "up_proj") var up: Linear
     @ModuleInfo(key: "down_proj") var down: Linear
+    private var fusedGateUp = FusedQuantizedLinearBox()
 
     init(hiddenSize: Int, intermediateSize: Int) {
         self._gate.wrappedValue = Linear(hiddenSize, intermediateSize, bias: false)
@@ -151,8 +453,22 @@ final class EagleLlamaMLP: Module {
         self._down.wrappedValue = Linear(intermediateSize, hiddenSize, bias: false)
     }
 
+    func fuseGateUpIfQuantized() {
+        guard let fused = makeFusedQuantizedLinear([gate, up]) else { return }
+        fusedGateUp.layer = fused
+        let tiny = Linear(weight: MLXArray.zeros([1, 1], dtype: .float16))
+        self.update(modules: ModuleChildren.unflattened([
+            "gate_proj": tiny,
+            "up_proj": tiny,
+        ]))
+    }
+
     func callAsFunction(_ x: MLXArray) -> MLXArray {
-        down(silu(gate(x)) * up(x))
+        if let gateUp = fusedGateUp.layer {
+            let parts = split(gateUp(x), parts: 2, axis: -1)
+            return down(silu(parts[0]) * parts[1])
+        }
+        return down(silu(gate(x)) * up(x))
     }
 }
 
@@ -181,9 +497,10 @@ final class EagleLlamaBlock: Module {
     func callAsFunction(
         _ x: MLXArray,
         mask: MLXFast.ScaledDotProductAttentionMaskMode,
-        cache: KVCache?
+        cache: KVCache?,
+        positions: MLXArray? = nil
     ) -> MLXArray {
-        let h = x + attention(inputLayerNorm(x), mask: mask, cache: cache)
+        let h = x + attention(inputLayerNorm(x), mask: mask, cache: cache, positions: positions)
         return h + mlp(postAttentionLayerNorm(h))
     }
 }
@@ -220,7 +537,7 @@ final class EagleLlamaTargetModel: Module {
         if let bits = kvBits {
             return (0..<config.numHiddenLayers).map { _ in QuantizedKVCache(groupSize: 64, bits: bits) }
         } else {
-            return (0..<config.numHiddenLayers).map { _ in KVCacheSimple() }
+            return (0..<config.numHiddenLayers).map { _ in EagleTreeKVCache() }
         }
     }
 
@@ -246,8 +563,33 @@ final class EagleLlamaTargetModel: Module {
         _ inputs: MLXArray,
         cache: [KVCache],
         auxAfterLayers: Set<Int>,
-        lastOnly: Bool = false
+        lastOnly: Bool = false,
+        customMask: MLXFast.ScaledDotProductAttentionMaskMode? = nil,
+        positions: MLXArray? = nil
     ) -> (logits: MLXArray, auxConcat: MLXArray) {
+        var h = model.embedTokens(inputs)
+        let mask = customMask ?? createAttentionMask(h: h, cache: cache.first)
+        var auxList: [MLXArray] = []
+        auxList.reserveCapacity(auxAfterLayers.count)
+        for (i, layer) in model.layers.enumerated() {
+            h = layer(h, mask: mask, cache: cache[i], positions: positions)
+            if auxAfterLayers.contains(i) {
+                auxList.append(h)
+            }
+        }
+        let auxConcat = concatenated(auxList, axis: -1)
+        let hOut = lastOnly ? h[0..., (h.dim(1) - 1)..., 0...] : h
+        let normed = model.norm(hOut)
+        let logits = lmHead != nil ? lmHead!(normed) : model.embedTokens.asLinear(normed)
+        return (logits, auxConcat)
+    }
+
+    /// Forward pass capturing only intermediate aux hidden states (skips final RMSNorm & lm_head; used for chunked prefill & prewarm).
+    func forwardAuxOnly(
+        _ inputs: MLXArray,
+        cache: [KVCache],
+        auxAfterLayers: Set<Int>
+    ) -> MLXArray {
         var h = model.embedTokens(inputs)
         let mask = createAttentionMask(h: h, cache: cache.first)
         var auxList: [MLXArray] = []
@@ -258,11 +600,7 @@ final class EagleLlamaTargetModel: Module {
                 auxList.append(h)
             }
         }
-        let auxConcat = concatenated(auxList, axis: -1)
-        let hOut = lastOnly ? h[0..., (h.dim(1) - 1)..., 0...] : h
-        let normed = model.norm(hOut)
-        let logits = lmHead != nil ? lmHead!(normed) : model.embedTokens.asLinear(normed)
-        return (logits, auxConcat)
+        return concatenated(auxList, axis: -1)
     }
 
     /// Loads top-level `*.safetensors` only (avoiding recursive pickup of `eagle3/weights.safetensors`).
@@ -293,6 +631,15 @@ final class EagleLlamaTargetModel: Module {
         let params = ModuleParameters.unflattened(weights)
         try update(parameters: params, verify: [.all])
         eval(self)
+
+        let disableFusion = ProcessInfo.processInfo.environment["LLMJP_DISABLE_FUSION"] == "1"
+        if !disableFusion {
+            for layer in model.layers {
+                layer.attention.fuseQKVIfQuantized()
+                layer.mlp.fuseGateUpIfQuantized()
+            }
+            Memory.clearCache()
+        }
     }
 }
 
@@ -309,6 +656,7 @@ final class Eagle3Attention: Module {
     @ModuleInfo(key: "v_proj") var wv: Linear
     @ModuleInfo(key: "o_proj") var wo: Linear
     let rope: RoPE
+    private var fusedQKV = FusedQuantizedLinearBox()
 
     init(_ cfg: Eagle3BundleConfig) {
         self.nHeads = cfg.numAttentionHeads
@@ -324,19 +672,44 @@ final class Eagle3Attention: Module {
         self.rope = RoPE(dimensions: headDim, traditional: false, base: cfg.ropeTheta)
     }
 
+    func fuseQKVIfQuantized() {
+        guard let fused = makeFusedQuantizedLinear([wq, wk, wv]) else { return }
+        fusedQKV.layer = fused
+        let tiny = Linear(weight: MLXArray.zeros([1, 1], dtype: .float16))
+        self.update(modules: ModuleChildren.unflattened([
+            "q_proj": tiny,
+            "k_proj": tiny,
+            "v_proj": tiny,
+        ]))
+    }
+
     func callAsFunction(
         _ x: MLXArray,
         mask: MLXFast.ScaledDotProductAttentionMaskMode,
-        cache: KVCache
+        cache: KVCache,
+        positions: MLXArray? = nil
     ) -> MLXArray {
         let (B, L) = (x.dim(0), x.dim(1))
-        var q = wq(x).reshaped(B, L, nHeads, headDim).transposed(0, 2, 1, 3)
-        var k = wk(x).reshaped(B, L, nKVHeads, headDim).transposed(0, 2, 1, 3)
-        let v = wv(x).reshaped(B, L, nKVHeads, headDim).transposed(0, 2, 1, 3)
+        var q: MLXArray
+        var k: MLXArray
+        let v: MLXArray
+        if let qkv = fusedQKV.layer {
+            let proj = qkv(x)
+            let qDim = nHeads * headDim
+            let kvDim = nKVHeads * headDim
+            let parts = split(proj, indices: [qDim, qDim + kvDim], axis: -1)
+            q = parts[0].reshaped(B, L, nHeads, headDim).transposed(0, 2, 1, 3)
+            k = parts[1].reshaped(B, L, nKVHeads, headDim).transposed(0, 2, 1, 3)
+            v = parts[2].reshaped(B, L, nKVHeads, headDim).transposed(0, 2, 1, 3)
+        } else {
+            q = wq(x).reshaped(B, L, nHeads, headDim).transposed(0, 2, 1, 3)
+            k = wk(x).reshaped(B, L, nKVHeads, headDim).transposed(0, 2, 1, 3)
+            v = wv(x).reshaped(B, L, nKVHeads, headDim).transposed(0, 2, 1, 3)
+        }
 
         let offset = cache.offset
-        q = rope(q, offset: offset)
-        k = rope(k, offset: offset)
+        q = applyRoPE(q, rope: rope, offset: offset, positions: positions)
+        k = applyRoPE(k, rope: rope, offset: offset, positions: positions)
 
         let out = eagleAttentionWithCacheUpdate(
             queries: q,
@@ -375,13 +748,14 @@ final class Eagle3MidLayer: Module {
         inputsEmbeds: MLXArray,
         hiddenStates: MLXArray,
         mask: MLXFast.ScaledDotProductAttentionMaskMode,
-        cache: KVCache
+        cache: KVCache,
+        positions: MLXArray? = nil
     ) -> MLXArray {
         let residual = hiddenStates
         let e = inputLayerNorm(inputsEmbeds)
         let h = hiddenNorm(hiddenStates)
         let concatIn = concatenated([e, h], axis: -1)
-        let afterAttn = residual + attention(concatIn, mask: mask, cache: cache)
+        let afterAttn = residual + attention(concatIn, mask: mask, cache: cache, positions: positions)
         return afterAttn + mlp(postAttentionLayerNorm(afterAttn))
     }
 }
@@ -437,6 +811,13 @@ final class Eagle3DraftModel: Module {
         let params = ModuleParameters.unflattened(weights)
         try update(parameters: params, verify: [.all])
         eval(self)
+
+        let disableFusion = ProcessInfo.processInfo.environment["LLMJP_DISABLE_FUSION"] == "1"
+        if !disableFusion {
+            midlayer.attention.fuseQKVIfQuantized()
+            midlayer.mlp.fuseGateUpIfQuantized()
+            Memory.clearCache()
+        }
     }
 
     func projectAux(_ auxConcat: MLXArray) -> MLXArray {
@@ -447,13 +828,31 @@ final class Eagle3DraftModel: Module {
         inputsEmbeds: MLXArray,
         hiddenStates: MLXArray,
         cache: KVCache,
-        lastOnly: Bool = false
+        lastOnly: Bool = false,
+        customMask: MLXFast.ScaledDotProductAttentionMaskMode? = nil,
+        positions: MLXArray? = nil
     ) -> (hidden: MLXArray, logits: MLXArray) {
-        let mask = createAttentionMask(h: hiddenStates, cache: cache)
-        let h = midlayer(inputsEmbeds: inputsEmbeds, hiddenStates: hiddenStates, mask: mask, cache: cache)
+        let mask = customMask ?? createAttentionMask(h: hiddenStates, cache: cache)
+        let h = midlayer(
+            inputsEmbeds: inputsEmbeds,
+            hiddenStates: hiddenStates,
+            mask: mask,
+            cache: cache,
+            positions: positions
+        )
         let hOut = lastOnly ? h[0..., (h.dim(1) - 1)..., 0...] : h
         let logits = lmHead(norm(hOut))
         return (hOut, logits)
+    }
+
+    /// Advances draft KV cache without computing `lm_head` logits (used for intermediate chunks & prewarm).
+    func stepNoLogits(
+        inputsEmbeds: MLXArray,
+        hiddenStates: MLXArray,
+        cache: KVCache
+    ) {
+        let mask = createAttentionMask(h: hiddenStates, cache: cache)
+        _ = midlayer(inputsEmbeds: inputsEmbeds, hiddenStates: hiddenStates, mask: mask, cache: cache)
     }
 }
 

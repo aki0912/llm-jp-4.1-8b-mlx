@@ -290,6 +290,9 @@ public final class ChatViewModel: ObservableObject {
                     }
                 }
                 try Task.checkCancellation()
+                if kind == .mlx {
+                    try? await self.mlxBackend.prewarmSystemPrompt(reasoning: self.reasoningEffort)
+                }
                 self.loadedModelName = directoryURL.lastPathComponent
                 self.metrics.memoryFootprintMB = MemoryMonitor.currentFootprintMB()
                 let label: String

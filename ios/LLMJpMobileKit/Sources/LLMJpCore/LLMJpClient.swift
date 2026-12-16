@@ -46,6 +46,16 @@ public final class LLMJpClient: Sendable {
         await backend.unload()
     }
 
+    /// Pre-warms the Harmony system prompt prefix KV cache (MLX only) so even Turn 1 achieves sub-100 ms TTFT.
+    public func prewarmSystemPrompt(
+        reasoning: ReasoningEffort = .low,
+        systemPrompt: String? = nil
+    ) async throws {
+        if let mlx = backend as? MLXBackend {
+            try await mlx.prewarmSystemPrompt(reasoning: reasoning, systemPrompt: systemPrompt)
+        }
+    }
+
     public func stream(
         prompt: String,
         systemPrompt: String? = nil,
