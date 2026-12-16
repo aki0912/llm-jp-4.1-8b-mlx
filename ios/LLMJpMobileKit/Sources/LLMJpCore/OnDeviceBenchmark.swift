@@ -250,4 +250,133 @@ public enum OnDeviceBenchmarkRunner {
         let logURL = docs.appendingPathComponent("iphone_benchmark_latest.txt")
         try? out.write(to: logURL, atomically: true, encoding: .utf8)
     }
+
+    /// Exp 18: Sweeps iPhone-specific K (3..10), Tree topologies (T8 / T16 / Hybrid), and Metal cacheLimit.
+    public static func runIphoneTuneSweep() async {
+        var out = ""
+        guard let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else {
+            log("[IPHONE_TUNE] ERROR: Documents directory not found", into: &out)
+            return
+        }
+        let fm = FileManager.default
+        let entries = (try? fm.contentsOfDirectory(at: docs, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles])) ?? []
+        guard let modelURL = entries.first(where: { fm.fileExists(atPath: $0.appendingPathComponent("eagle3/eagle3_config.json").path) }) else {
+            log("[IPHONE_TUNE] ERROR: No EAGLE-3 model found in \(docs.path)", into: &out)
+            return
+        }
+
+        log("[IPHONE_TUNE] === START === model=\(modelURL.lastPathComponent)", into: &out)
+        let backend = MLXBackend()
+        do {
+            try await backend.load(modelDirectory: modelURL)
+            // Warmup
+            unsetenv("LLMJP_EAGLE3_TREE")
+            unsetenv("LLMJP_EAGLE3_K")
+            _ = try await runCase(
+                label: "warmup",
+                backend: backend,
+                messages: [ChatMessagePayload(role: "user", content: "こんにちは")],
+                config: GenerationConfig(maxNewTokens: 16, temperature: 0.0, topP: 1.0, reasoningEffort: .off),
+                logBuf: &out
+            )
+
+            let cases: [(String, ReasoningEffort, Int, String)] = [
+                ("jp_3lines", .off, 128, "日本の四季の特徴を、各行「- 」で始まるちょうど3行の箇条書きで簡潔にまとめてください。"),
+                ("math_quad", .low, 256, "二次方程式 x^2 - 7x + 12 = 0 の解をすべて求めてください。"),
+                ("code_bsearch", .low, 256, "Pythonで昇順ソート済みリスト arr から target のインデックスを返す関数 binary_search(arr, target)（無ければ -1）を書いてください。説明や使用例は省き、Pythonコードブロックのみで簡潔に出力してください。"),
+                ("unseen_keigo", .low, 256, "「お疲れ様です」と「ご苦労様です」の違いを、ビジネスメールでの使い分け例を2つ交えて簡潔に説明してください。"),
+            ]
+
+            // Part A: Linear K sweep (K = 3..10) to locate iPhone GPU tile boundary
+            log("\n[IPHONE_TUNE] --- Part A: Linear K Sweep (K=3..10) ---", into: &out)
+            setenv("LLMJP_EAGLE3_TREE", "off", 1)
+            for k in [3, 4, 5, 6, 7, 8, 9, 10] {
+                var totalWall = 0.0
+                var totalTok = 0
+                for (cname, eff, maxT, prompt) in cases {
+                    let cfg = GenerationConfig(
+                        maxNewTokens: maxT, temperature: 0.0, topP: 1.0,
+                        reasoningEffort: eff, kvBits: nil, useEagle3: true,
+                        draftTokens: k, adaptiveDraftK: false, useTreeAttention: false,
+                        reusePrefixCache: true
+                    )
+                    let r = try await runCase(
+                        label: "K\(k)_\(cname)",
+                        backend: backend,
+                        messages: [ChatMessagePayload(role: "user", content: prompt)],
+                        config: cfg,
+                        logBuf: &out
+                    )
+                    totalWall += r.wallMs
+                    totalTok += r.metrics.generatedTokens
+                }
+                log(String(
+                    format: "[TUNE_SUMMARY] Linear K=%2d | totalWall=%7.1f ms | tok=%d | eff=%5.1f t/s",
+                    k, totalWall, totalTok, Double(totalTok) / (totalWall / 1000.0)
+                ), into: &out)
+            }
+
+            // Part B: Tree & Hybrid sweep on iPhone GPU
+            log("\n[IPHONE_TUNE] --- Part B: Tree & Hybrid Sweep ---", into: &out)
+            let treeModes: [(String, String?)] = [
+                ("ADAPT47", "off"),
+                ("T8_331", "t8_331"),
+                ("T8_3211", "t8_3211"),
+                ("T16", "t16"),
+                ("HYB_T8_3211", "hybrid_t8_3211"),
+                ("HYB_T8_331", "hybrid_t8_331"),
+                ("HYB_T16", "hybrid_t16"),
+            ]
+            for (mName, envVal) in treeModes {
+                if let envVal { setenv("LLMJP_EAGLE3_TREE", envVal, 1) } else { unsetenv("LLMJP_EAGLE3_TREE") }
+                var totalWall = 0.0
+                var totalTok = 0
+                for (cname, eff, maxT, prompt) in cases {
+                    let cfg = GenerationConfig(
+                        maxNewTokens: maxT, temperature: 0.0, topP: 1.0,
+                        reasoningEffort: eff, kvBits: nil, useEagle3: true,
+                        adaptiveDraftK: true, useTreeAttention: envVal != "off",
+                        reusePrefixCache: true
+                    )
+                    let r = try await runCase(
+                        label: "\(mName)_\(cname)",
+                        backend: backend,
+                        messages: [ChatMessagePayload(role: "user", content: prompt)],
+                        config: cfg,
+                        logBuf: &out
+                    )
+                    totalWall += r.wallMs
+                    totalTok += r.metrics.generatedTokens
+                }
+                let padM = mName.padding(toLength: 11, withPad: " ", startingAt: 0)
+                log(String(
+                    format: "[TUNE_SUMMARY] Mode %@ | totalWall=%7.1f ms | tok=%d | eff=%5.1f t/s",
+                    padM, totalWall, totalTok, Double(totalTok) / (totalWall / 1000.0)
+                ), into: &out)
+            }
+            unsetenv("LLMJP_EAGLE3_TREE")
+
+            // Part C: Metal cacheLimit sweep (128 / 256 / 512 MB)
+            log("\n[IPHONE_TUNE] --- Part C: Metal cacheLimit Sweep ---", into: &out)
+            for limitMB in [128, 256, 512] {
+                await backend.setMetalCacheLimitMB(limitMB)
+                let cfg = GenerationConfig(maxNewTokens: 256, temperature: 0.0, topP: 1.0, reasoningEffort: .low)
+                _ = try await runCase(
+                    label: "cache\(limitMB)_code",
+                    backend: backend,
+                    messages: [ChatMessagePayload(role: "user", content: cases[2].3)],
+                    config: cfg,
+                    logBuf: &out
+                )
+            }
+            await backend.setMetalCacheLimitMB(256)
+
+            await backend.unload()
+            log("[IPHONE_TUNE] === DONE ===", into: &out)
+        } catch {
+            log("[IPHONE_TUNE] ERROR: \(error.localizedDescription)", into: &out)
+        }
+        let logURL = docs.appendingPathComponent("iphone_tune_latest.txt")
+        try? out.write(to: logURL, atomically: true, encoding: .utf8)
+    }
 }

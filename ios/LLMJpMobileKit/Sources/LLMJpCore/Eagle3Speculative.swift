@@ -45,11 +45,15 @@ struct Eagle3QuantConfig: Codable, Sendable {
     let bits: Int
     let groupSize: Int
     let mode: String
+    let lmHeadBits: Int?
+    let lmHeadGroupSize: Int?
 
     enum CodingKeys: String, CodingKey {
         case bits
         case groupSize = "group_size"
         case mode
+        case lmHeadBits = "lm_head_bits"
+        case lmHeadGroupSize = "lm_head_group_size"
     }
 }
 
@@ -805,6 +809,9 @@ final class Eagle3DraftModel: Module {
         if let q = cfg.quantization {
             quantize(model: self) { path, _ in
                 guard weights["\(path).scales"] != nil else { return nil }
+                if path == "lm_head", let lhBits = q.lmHeadBits {
+                    return (groupSize: q.lmHeadGroupSize ?? q.groupSize, bits: lhBits, mode: .affine)
+                }
                 return (groupSize: q.groupSize, bits: q.bits, mode: .affine)
             }
         }

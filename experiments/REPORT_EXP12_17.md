@@ -112,3 +112,26 @@
 - **Hybrid Tree Attention**: iPhone 実機でも日本語（`36.3 → 37.6 t/s`, `-54 ms`）・コード（`103.1 → 103.3 t/s`, `-16 ms`）の双方で Tree OFF に勝利。
 - **Jetsam 安全性**: 2K トークン入力時でも物理フットプリント **4,676 MB（Jetsam 残 1,471 MB）** と十分な安全余裕を維持。
 
+---
+
+## 5. Exp 18〜19: iPhone Duo 実機チューニング結果
+
+### Exp 18: iPhone Duo 固有パラメータスイープ（`K=3..10`・Tree 形状・`cacheLimit`）【✅ 採用】
+`--tune-iphone` で iPhone Duo 実機上の最適動作点を直接測定した結果、Apple M3 Pro とは異なる iPhone GPU 固有の特性が判明：
+1. **`K=8` にタイル崖がない**: M3 Pro では -29% 急落した `K=8` が、iPhone Duo では `K=7` を **+6.2% 上回る**（熱平衡時 `code_bsearch`: `K=7` `64.6 t/s (6.82/st)` → **`K=8` `68.6 t/s (7.25/st)`**、4 問合計 Wall も `18,225 → 17,977 ms` で勝利）。
+2. **2 段ドラフト `T8_331` が日本語文で圧勝**: 同一熱状態で `unseen_keigo` が `ADAPT47` `23.0 t/s` → `T8_3211`（3 段） `23.8 t/s` → **`T8_331`（2 段） `25.8 t/s（+12.2%、-981 ms）`**。メモリ帯域律速の iPhone ではドラフト呼び出し回数を 3 回→2 回に減らす効果が特に大きい。
+3. **`Memory.cacheLimit = 256 MB` が最適**: `128 MB` `54.1 t/s (4,303 MB)` / **`256 MB` `54.8 t/s (4,233 MB)`** / `512 MB` `53.5 t/s (4,231 MB)`。
+4. **採用 (`#if os(iOS)`)**: [MLXBackend.swift](../ios/LLMJpMobileKit/Sources/LLMJpCore/MLXBackend.swift) に iOS 専用分岐を追加し、`maxAdaptiveK = 8` + `HYB_T8_331` をデフォルト化。冷起動実機ベンチで **`code_py_bsearch` `103.3 → 104.5 tok/s`（`7.25 tok/step`）**、**`short_math_greedy` `83.1 → 84.1 tok/s`（`5.56 tok/step`）**、**`short_math_stoch` `74.2 → 78.9 tok/s`（+6.3%）** へ向上（全 Greedy ハッシュ 100% 一致）。
+
+### Exp 19: EAGLE-3 ドラフト軽量化（`3-bit g128` / `32K 語彙縮小`）実機比較【❌ デフォルト不採用・現行 `48K 4-bit g64` 維持】
+100% 無損失（全ケースで出力ハッシュ完全一致）のままドラフト読込帯域を削る 2 候補を iPhone Duo 実機で比較：
+
+| ドラフト構成 | サイズ | `prewarm_t1` | `short_math` | `short_jp` | `code_py` | `long_722` | `math_stoch` | `code_stoch` | Peak RAM |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| **`48K 4-bit g64`（現行・維持）** | 263.2 MB | **90.5 t/s** | 84.1 t/s | 35.1 t/s | **104.5 t/s** | **55.8 t/s** | 78.9 t/s | **89.7 t/s** | 4,674 MB |
+| `48K 3-bit g128` | **190.1 MB** | 71.8 t/s | 87.5 t/s | 34.7 t/s | 92.6 t/s | 49.9 t/s | 77.2 t/s | 73.5 t/s | **4,598 MB (-76 MB)** |
+| `32K 4-bit g128` | 216.9 MB | 78.9 t/s | **90.0 t/s** | **36.2 t/s** | 91.6 t/s | 43.9 t/s | **90.3 t/s** | 83.2 t/s | 4,630 MB (-44 MB) |
+
+- **知見**: `32K 4-bit g128` は数字・基本仮名中心の数学で **90.0〜90.3 tok/s（+7〜14%）** と最高速を記録した一方、コード・長文専門語の一部が 32K 外に落ちるため採択率が下がり総合では現行 `48K 4-bit g64` が最速。RAM 最優先（8GB 級端末向け）の省メモリ選択肢として `export_eagle3_mlx.py` の `--draft-vocab` / `--bits 3` 対応は残しつつ、iPhone Duo デフォルトは **`48K 4-bit g64`（263.2 MB）** を維持。
+
+

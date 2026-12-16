@@ -73,8 +73,9 @@ public actor MLXBackend: LLMBackend {
     ) async throws {
         #if canImport(MLX) && canImport(MLXLLM) && canImport(MLXLMCommon)
         onProgress?("MLX モデル読込中...")
-        // Limit Metal cache to prevent Jetsam pressure on 12GB iPhone
-        Memory.cacheLimit = 256 * 1024 * 1024
+        // Limit Metal cache to prevent Jetsam pressure on 12GB iPhone (configurable for tuning)
+        let cacheLimitMB = ProcessInfo.processInfo.environment["LLMJP_CACHE_LIMIT_MB"].flatMap { Int($0) } ?? 256
+        Memory.cacheLimit = max(32, cacheLimitMB) * 1024 * 1024
 
         let tokURL = modelDirectory.appendingPathComponent("tokenizer.json")
         let tokenizer = try LlmjpTokenizer(tokenizerJSONURL: tokURL)
@@ -132,6 +133,14 @@ public actor MLXBackend: LLMBackend {
         eagleDraft = nil
         fallbackModel = nil
         prefixCache = nil
+        Memory.clearCache()
+        #endif
+    }
+
+    /// Updates Metal allocator cache limit at runtime (for device tuning experiments).
+    public func setMetalCacheLimitMB(_ megabytes: Int) {
+        #if canImport(MLX)
+        Memory.cacheLimit = max(32, megabytes) * 1024 * 1024
         Memory.clearCache()
         #endif
     }
@@ -362,6 +371,16 @@ public actor MLXBackend: LLMBackend {
         let envK = ProcessInfo.processInfo.environment["LLMJP_EAGLE3_K"]
         let useAdaptiveK = (envK == "adaptive") || (envK == nil && config.adaptiveDraftK && config.draftTokens == nil)
         let fixedK = envK.flatMap { Int($0) } ?? config.draftTokens ?? max(1, draft.config.recommendedK)
+        #if os(iOS)
+        // Exp 18 (iPhone Duo): No M=9 Metal tile cliff on iPhone GPU; K=8 beats K=7 (+6.2% on code),
+        // and 2-draft-pass T8_331 beats 3-pass T8_3211 (+8.4%) & linear (+12.2%) on Japanese prose.
+        let maxAdaptiveK = 8
+        let defaultTreeSpec: EagleTreeSpec = .t8_331
+        #else
+        // Exp 8 & Exp 14 (Apple M3 Pro): M=9 tile cliff (-29%) caps adaptive K at 7; HYB_T8_3211 wins overall.
+        let maxAdaptiveK = 7
+        let defaultTreeSpec: EagleTreeSpec = .t8_3211
+        #endif
         var currentK = useAdaptiveK ? 4 : max(1, fixedK)
         var acceptedEMA: Double = 2.5
 
@@ -514,7 +533,7 @@ public actor MLXBackend: LLMBackend {
                 default: return nil
                 }
             }
-            return (config.useTreeAttention && useAdaptiveK) ? .t8_3211 : nil
+            return (config.useTreeAttention && useAdaptiveK) ? defaultTreeSpec : nil
         }()
         let isHybridTree: Bool = {
             if let treeEnv { return treeEnv.hasPrefix("hybrid") }
@@ -743,9 +762,9 @@ public actor MLXBackend: LLMBackend {
                     acceptedEMA = 0.5 * acceptedEMA + 0.5 * Double(nAcc)
                     if isHybridTree && (nAcc >= tree.maxDepth || acceptedEMA >= 2.3) {
                         inTreeMode = false
-                        currentK = 7
+                        currentK = maxAdaptiveK
                     } else if acceptedEMA >= 3.5 {
-                        currentK = 7
+                        currentK = maxAdaptiveK
                     } else if acceptedEMA >= 2.5 {
                         currentK = 5
                     } else {
@@ -959,9 +978,9 @@ public actor MLXBackend: LLMBackend {
                     inTreeMode = true
                 }
                 if nAcc == k {
-                    currentK = min(7, currentK + 2)
+                    currentK = min(maxAdaptiveK, currentK + 2)
                 } else if acceptedEMA >= 3.5 {
-                    currentK = 7
+                    currentK = maxAdaptiveK
                 } else if acceptedEMA >= 2.5 {
                     currentK = 5
                 } else {
