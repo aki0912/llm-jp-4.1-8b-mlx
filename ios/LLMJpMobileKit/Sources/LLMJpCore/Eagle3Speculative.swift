@@ -624,37 +624,46 @@ final class EagleLlamaTargetModel: Module {
         modelDirectory: URL,
         perLayerQuantization: BaseConfiguration.PerLayerQuantization?
     ) throws {
-        let entries = try FileManager.default.contentsOfDirectory(
-            at: modelDirectory,
-            includingPropertiesForKeys: nil,
-            options: [.skipsHiddenFiles]
-        )
-        var weights: [String: MLXArray] = [:]
-        for url in entries where url.pathExtension == "safetensors" {
-            let loaded = try loadArrays(url: url)
-            for (k, v) in loaded where !k.contains("self_attn.rotary_emb.inv_freq") {
-                weights[k] = v
+        // Scope `weights` and `params` strictly to parameter loading so ARC releases all unfused
+        // Q/K/V and Gate/Up tensors immediately as each layer is fused (avoids a ~2.3 GB peak RAM spike
+        // that can trigger iOS Jetsam on 12 GB devices).
+        try autoreleasepool {
+            let entries = try FileManager.default.contentsOfDirectory(
+                at: modelDirectory,
+                includingPropertiesForKeys: nil,
+                options: [.skipsHiddenFiles]
+            )
+            var weights: [String: MLXArray] = [:]
+            for url in entries where url.pathExtension == "safetensors" {
+                let loaded = try loadArrays(url: url)
+                for (k, v) in loaded where !k.contains("self_attn.rotary_emb.inv_freq") {
+                    weights[k] = v
+                }
             }
-        }
 
-        if let perLayerQuantization {
-            quantize(model: self) { path, _ in
-                guard weights["\(path).scales"] != nil else { return nil }
-                return perLayerQuantization.quantization(layer: path)?.asTuple
+            if let perLayerQuantization {
+                quantize(model: self) { path, _ in
+                    guard weights["\(path).scales"] != nil else { return nil }
+                    return perLayerQuantization.quantization(layer: path)?.asTuple
+                }
             }
-        }
 
-        let params = ModuleParameters.unflattened(weights)
-        try update(parameters: params, verify: [.all])
-        eval(self)
+            let params = ModuleParameters.unflattened(weights)
+            weights.removeAll(keepingCapacity: false)
+            try update(parameters: params, verify: [.all])
+            eval(self)
+        }
+        Memory.clearCache()
 
         let disableFusion = ProcessInfo.processInfo.environment["LLMJP_DISABLE_FUSION"] == "1"
         if !disableFusion {
             for layer in model.layers {
-                layer.attention.fuseQKVIfQuantized()
-                layer.mlp.fuseGateUpIfQuantized()
+                autoreleasepool {
+                    layer.attention.fuseQKVIfQuantized()
+                    layer.mlp.fuseGateUpIfQuantized()
+                }
+                Memory.clearCache()
             }
-            Memory.clearCache()
         }
     }
 }
@@ -818,23 +827,29 @@ final class Eagle3DraftModel: Module {
 
         super.init()
 
-        if let q = cfg.quantization {
-            quantize(model: self) { path, _ in
-                guard weights["\(path).scales"] != nil else { return nil }
-                if path == "lm_head", let lhBits = q.lmHeadBits {
-                    return (groupSize: q.lmHeadGroupSize ?? q.groupSize, bits: lhBits, mode: .affine)
+        try autoreleasepool {
+            if let q = cfg.quantization {
+                quantize(model: self) { path, _ in
+                    guard weights["\(path).scales"] != nil else { return nil }
+                    if path == "lm_head", let lhBits = q.lmHeadBits {
+                        return (groupSize: q.lmHeadGroupSize ?? q.groupSize, bits: lhBits, mode: .affine)
+                    }
+                    return (groupSize: q.groupSize, bits: q.bits, mode: .affine)
                 }
-                return (groupSize: q.groupSize, bits: q.bits, mode: .affine)
             }
+            let params = ModuleParameters.unflattened(weights)
+            weights.removeAll(keepingCapacity: false)
+            try update(parameters: params, verify: [.all])
+            eval(self)
         }
-        let params = ModuleParameters.unflattened(weights)
-        try update(parameters: params, verify: [.all])
-        eval(self)
+        Memory.clearCache()
 
         let disableFusion = ProcessInfo.processInfo.environment["LLMJP_DISABLE_FUSION"] == "1"
         if !disableFusion {
-            midlayer.attention.fuseQKVIfQuantized()
-            midlayer.mlp.fuseGateUpIfQuantized()
+            autoreleasepool {
+                midlayer.attention.fuseQKVIfQuantized()
+                midlayer.mlp.fuseGateUpIfQuantized()
+            }
             Memory.clearCache()
         }
     }
