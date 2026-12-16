@@ -228,13 +228,14 @@ final class EagleLlamaTargetModel: Module {
         model.embedTokens(inputs)
     }
 
-    func forward(_ inputs: MLXArray, cache: [KVCache]) -> MLXArray {
+    func forward(_ inputs: MLXArray, cache: [KVCache], lastOnly: Bool = false) -> MLXArray {
         var h = model.embedTokens(inputs)
         let mask = createAttentionMask(h: h, cache: cache.first)
         for (i, layer) in model.layers.enumerated() {
             h = layer(h, mask: mask, cache: cache[i])
         }
-        let normed = model.norm(h)
+        let hOut = lastOnly ? h[0..., (h.dim(1) - 1)..., 0...] : h
+        let normed = model.norm(hOut)
         if let lmHead {
             return lmHead(normed)
         }
@@ -244,7 +245,8 @@ final class EagleLlamaTargetModel: Module {
     func forwardWithAux(
         _ inputs: MLXArray,
         cache: [KVCache],
-        auxAfterLayers: Set<Int>
+        auxAfterLayers: Set<Int>,
+        lastOnly: Bool = false
     ) -> (logits: MLXArray, auxConcat: MLXArray) {
         var h = model.embedTokens(inputs)
         let mask = createAttentionMask(h: h, cache: cache.first)
@@ -257,7 +259,8 @@ final class EagleLlamaTargetModel: Module {
             }
         }
         let auxConcat = concatenated(auxList, axis: -1)
-        let normed = model.norm(h)
+        let hOut = lastOnly ? h[0..., (h.dim(1) - 1)..., 0...] : h
+        let normed = model.norm(hOut)
         let logits = lmHead != nil ? lmHead!(normed) : model.embedTokens.asLinear(normed)
         return (logits, auxConcat)
     }
@@ -384,8 +387,14 @@ final class Eagle3MidLayer: Module {
 }
 
 final class Eagle3DraftModel: Module {
+    private struct VocabTable {
+        let gpu: MLXArray
+    }
+
     let config: Eagle3BundleConfig
     let draftToTarget: [UInt32]
+    private let vocabTable: VocabTable
+    var draftToTargetGPU: MLXArray { vocabTable.gpu }
     let auxLayerSet: Set<Int>
 
     @ModuleInfo(key: "fc") var fc: Linear
@@ -412,8 +421,10 @@ final class Eagle3DraftModel: Module {
                 NSLocalizedDescriptionKey: "Missing draft_to_target table in eagle3/weights.safetensors",
             ])
         }
-        eval(d2tArr)
-        self.draftToTarget = d2tArr.asArray(Int32.self).map { UInt32($0) }
+        let d2tInt32 = d2tArr.asType(.int32)
+        eval(d2tInt32)
+        self.vocabTable = VocabTable(gpu: d2tInt32)
+        self.draftToTarget = d2tInt32.asArray(Int32.self).map { UInt32($0) }
 
         super.init()
 
@@ -435,12 +446,14 @@ final class Eagle3DraftModel: Module {
     func step(
         inputsEmbeds: MLXArray,
         hiddenStates: MLXArray,
-        cache: KVCache
+        cache: KVCache,
+        lastOnly: Bool = false
     ) -> (hidden: MLXArray, logits: MLXArray) {
         let mask = createAttentionMask(h: hiddenStates, cache: cache)
         let h = midlayer(inputsEmbeds: inputsEmbeds, hiddenStates: hiddenStates, mask: mask, cache: cache)
-        let logits = lmHead(norm(h))
-        return (h, logits)
+        let hOut = lastOnly ? h[0..., (h.dim(1) - 1)..., 0...] : h
+        let logits = lmHead(norm(hOut))
+        return (hOut, logits)
     }
 }
 

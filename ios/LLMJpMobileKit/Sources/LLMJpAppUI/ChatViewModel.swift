@@ -392,5 +392,8 @@ public final class ChatViewModel: ObservableObject {
     public func clearChat() {
         stop()
         messages.removeAll()
+        Task { [mlxBackend] in
+            await mlxBackend.resetPrefixCache()
+        }
     }
 }

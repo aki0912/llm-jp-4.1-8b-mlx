@@ -20,18 +20,28 @@ public struct GenerationConfig: Sendable {
     public var temperature: Float
     public var topP: Float
     public var reasoningEffort: ReasoningEffort
-    /// KV cache quantization bits (default: 8-bit, lossless accuracy & 50% KV RAM savings). Set nil for FP16.
+    /// KV cache quantization bits. Set `nil` (default) for adaptive FP16 (<2048 tokens & <5.4 GB RAM)
+    /// with automatic 8-bit quantized KV fallback on long contexts. Set `8` or `4` to force quantized KV.
     public var kvBits: Int?
     /// Automatically enable bundled EAGLE-3 speculative decoding if `eagle3/` is present in model directory.
     public var useEagle3: Bool
+    /// Optional fixed draft count K for EAGLE-3 (nil uses model default or adaptive policy).
+    public var draftTokens: Int?
+    /// Dynamically adapt EAGLE-3 draft count K in [4, 7] based on recent accepted tokens (default: true).
+    public var adaptiveDraftK: Bool
+    /// Reuse matching prompt prefix KV cache across multi-turn chats (default: true).
+    public var reusePrefixCache: Bool
 
     public init(
         maxNewTokens: Int = 1024,
         temperature: Float = 0.6,
         topP: Float = 0.95,
         reasoningEffort: ReasoningEffort = .low,
-        kvBits: Int? = 8,
-        useEagle3: Bool = true
+        kvBits: Int? = nil,
+        useEagle3: Bool = true,
+        draftTokens: Int? = nil,
+        adaptiveDraftK: Bool = true,
+        reusePrefixCache: Bool = true
     ) {
         self.maxNewTokens = maxNewTokens
         self.temperature = temperature
@@ -39,6 +49,9 @@ public struct GenerationConfig: Sendable {
         self.reasoningEffort = reasoningEffort
         self.kvBits = kvBits
         self.useEagle3 = useEagle3
+        self.draftTokens = draftTokens
+        self.adaptiveDraftK = adaptiveDraftK
+        self.reusePrefixCache = reusePrefixCache
     }
 }
 
@@ -54,6 +67,8 @@ public struct InferenceMetrics: Sendable, Equatable {
     public var eagle3TokensPerStep: Double = 1.0
     /// Draft token acceptance rate in [0, 1] when EAGLE-3 is active.
     public var eagle3AcceptRate: Double = 0
+    /// Number of prompt prefix tokens reused from the multi-turn KV cache (0 on cold prefill).
+    public var reusedPromptTokens: Int = 0
 
     public init() {}
 }
