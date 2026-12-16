@@ -1,0 +1,954 @@
+[
+  {
+    "model": [
+      "llm-jp/llm-jp-4.1-8b-thinking-interleaved-sft",
+      "9197df6cc00fb3293453100e18d093dc2338acbd"
+    ],
+    "adapter": "base",
+    "gpu": "NVIDIA L4, 23034 MiB, 580.82.07",
+    "k": 0,
+    "method": "off",
+    "tool": {
+      "valid_bash": true,
+      "finish": "tool_calls",
+      "input": "6892d10a2d8c2ef3fa9aa42db4ebe607cb2dda52f32527918c9e824f408339a9",
+      "output": "ad7648bda979c47d10cb5397a91a08eb8655ab172a3fbca666c32f50a9551fc8"
+    },
+    "length": 256,
+    "repeats": 3,
+    "context": 16384,
+    "batches": [
+      {
+        "concurrency": 1,
+        "draft_stats": null,
+        "samples": [
+          {
+            "input": "070aeb42f5b97bab151960678fcb72fc10de503868d3192e2c811a933c913246",
+            "output": "e636275f56a3820ff48c43d1ca92bc0b52c2e5182a7378ec5cda0d8ef9dfae7f",
+            "tokens": 256,
+            "ttft_ms": 69.8,
+            "decode_tps": 16.28011785604051
+          },
+          {
+            "input": "453bbb5540a308e78ab5738622e7aebb11191a563d64074bd40c44b5df2ec251",
+            "output": "129a6453bc51bd55093a8456d0ed9e19f36c5467d9d0c225813279165e964abb",
+            "tokens": 256,
+            "ttft_ms": 70.58,
+            "decode_tps": 16.28569821400193
+          },
+          {
+            "input": "d6889260931375f89883dbe3ec20456d6aaecd7a071e285d26558357fe1fd3d4",
+            "output": "448895fec2fb507a39d73c1898773d84192e8b1b2244f031ec59f5e24e890f22",
+            "tokens": 256,
+            "ttft_ms": 68.55,
+            "decode_tps": 16.295489838492223
+          }
+        ],
+        "decode_tps": 16.28569821400193,
+        "total_tps": 16.27581487311869,
+        "ttft_ms": 69.8
+      },
+      {
+        "concurrency": 4,
+        "draft_stats": null,
+        "samples": [
+          {
+            "input": "070aeb42f5b97bab151960678fcb72fc10de503868d3192e2c811a933c913246",
+            "output": "1ccec131c6c38213c55821fdd8910753f6214dcd7b235c53f800003256fa962e",
+            "tokens": 256,
+            "ttft_ms": 137.52,
+            "decode_tps": 15.74082127058803
+          },
+          {
+            "input": "453bbb5540a308e78ab5738622e7aebb11191a563d64074bd40c44b5df2ec251",
+            "output": "a5d5861575886e019d37e20547e175f9bc40f34fb772692acb52aa2db361bb38",
+            "tokens": 256,
+            "ttft_ms": 73.13,
+            "decode_tps": 15.739491948074944
+          },
+          {
+            "input": "d6889260931375f89883dbe3ec20456d6aaecd7a071e285d26558357fe1fd3d4",
+            "output": "2c7696512ae7488edf0a1f3c4fe2acf22de06f5345cabc4ca4b3f93abcc1d32b",
+            "tokens": 256,
+            "ttft_ms": 138.06,
+            "decode_tps": 15.74101706457867
+          },
+          {
+            "input": "53cf0fcba9210f27af09e1534a6b59cd1da718461209197d84c6fdf95250617f",
+            "output": "ef566cdd2c89dfa965f2935236f13717b555bd6fb375699c70853419b3267587",
+            "tokens": 256,
+            "ttft_ms": 138.06,
+            "decode_tps": 15.74058231955281
+          },
+          {
+            "input": "070aeb42f5b97bab151960678fcb72fc10de503868d3192e2c811a933c913246",
+            "output": "1ccec131c6c38213c55821fdd8910753f6214dcd7b235c53f800003256fa962e",
+            "tokens": 256,
+            "ttft_ms": 136.67,
+            "decode_tps": 15.739798640922656
+          },
+          {
+            "input": "453bbb5540a308e78ab5738622e7aebb11191a563d64074bd40c44b5df2ec251",
+            "output": "a5d5861575886e019d37e20547e175f9bc40f34fb772692acb52aa2db361bb38",
+            "tokens": 256,
+            "ttft_ms": 72.8,
+            "decode_tps": 15.740005886502964
+          },
+          {
+            "input": "d6889260931375f89883dbe3ec20456d6aaecd7a071e285d26558357fe1fd3d4",
+            "output": "2c7696512ae7488edf0a1f3c4fe2acf22de06f5345cabc4ca4b3f93abcc1d32b",
+            "tokens": 256,
+            "ttft_ms": 136.92,
+            "decode_tps": 15.740305335718098
+          },
+          {
+            "input": "53cf0fcba9210f27af09e1534a6b59cd1da718461209197d84c6fdf95250617f",
+            "output": "ef566cdd2c89dfa965f2935236f13717b555bd6fb375699c70853419b3267587",
+            "tokens": 256,
+            "ttft_ms": 137.26,
+            "decode_tps": 15.740018149542097
+          },
+          {
+            "input": "070aeb42f5b97bab151960678fcb72fc10de503868d3192e2c811a933c913246",
+            "output": "1ccec131c6c38213c55821fdd8910753f6214dcd7b235c53f800003256fa962e",
+            "tokens": 256,
+            "ttft_ms": 137.07,
+            "decode_tps": 15.73446508430736
+          },
+          {
+            "input": "453bbb5540a308e78ab5738622e7aebb11191a563d64074bd40c44b5df2ec251",
+            "output": "a5d5861575886e019d37e20547e175f9bc40f34fb772692acb52aa2db361bb38",
+            "tokens": 256,
+            "ttft_ms": 136.71,
+            "decode_tps": 15.734718875398972
+          },
+          {
+            "input": "d6889260931375f89883dbe3ec20456d6aaecd7a071e285d26558357fe1fd3d4",
+            "output": "2c7696512ae7488edf0a1f3c4fe2acf22de06f5345cabc4ca4b3f93abcc1d32b",
+            "tokens": 256,
+            "ttft_ms": 137.32,
+            "decode_tps": 15.735037574429276
+          },
+          {
+            "input": "53cf0fcba9210f27af09e1534a6b59cd1da718461209197d84c6fdf95250617f",
+            "output": "ef566cdd2c89dfa965f2935236f13717b555bd6fb375699c70853419b3267587",
+            "tokens": 256,
+            "ttft_ms": 72.59,
+            "decode_tps": 15.734009247909366
+          }
+        ],
+        "decode_tps": 15.73990226371281,
+        "total_tps": 62.67310908705841,
+        "ttft_ms": 136.995
+      }
+    ]
+  },
+  {
+    "model": [
+      "llm-jp/llm-jp-4.1-8b-thinking-interleaved-sft",
+      "9197df6cc00fb3293453100e18d093dc2338acbd"
+    ],
+    "adapter": "base",
+    "gpu": "NVIDIA L4, 23034 MiB, 580.82.07",
+    "k": 3,
+    "method": "ngram_gpu:3",
+    "tool": {
+      "valid_bash": true,
+      "finish": "tool_calls",
+      "input": "6892d10a2d8c2ef3fa9aa42db4ebe607cb2dda52f32527918c9e824f408339a9",
+      "output": "ad7648bda979c47d10cb5397a91a08eb8655ab172a3fbca666c32f50a9551fc8"
+    },
+    "length": 256,
+    "repeats": 3,
+    "context": 16384,
+    "batches": [
+      {
+        "concurrency": 1,
+        "draft_stats": {
+          "drafts": 718,
+          "draft_tokens": 2154,
+          "accepted_tokens": 49,
+          "acceptance": 0.02274837511606314,
+          "mean_acceptance_length": 1.0682451253481895
+        },
+        "samples": [
+          {
+            "input": "070aeb42f5b97bab151960678fcb72fc10de503868d3192e2c811a933c913246",
+            "output": "93ca1d9b8c9e87104d18c7de83ce33559138522179f82dfd18d1c1f6508d4f84",
+            "tokens": 256,
+            "ttft_ms": 83.63,
+            "decode_tps": 16.939159108409076
+          },
+          {
+            "input": "453bbb5540a308e78ab5738622e7aebb11191a563d64074bd40c44b5df2ec251",
+            "output": "a5d5861575886e019d37e20547e175f9bc40f34fb772692acb52aa2db361bb38",
+            "tokens": 256,
+            "ttft_ms": 130.26,
+            "decode_tps": 15.817949870599561
+          },
+          {
+            "input": "d6889260931375f89883dbe3ec20456d6aaecd7a071e285d26558357fe1fd3d4",
+            "output": "2c7696512ae7488edf0a1f3c4fe2acf22de06f5345cabc4ca4b3f93abcc1d32b",
+            "tokens": 256,
+            "ttft_ms": 85.17,
+            "decode_tps": 15.784544842310318
+          }
+        ],
+        "decode_tps": 15.817949870599561,
+        "total_tps": 15.762959085223919,
+        "ttft_ms": 85.17,
+        "identical": 0,
+        "compared": 3,
+        "decode_ratio": 0.9712785821488321,
+        "total_ratio": 0.9684897013210804
+      },
+      {
+        "concurrency": 4,
+        "draft_stats": {
+          "drafts": 2927,
+          "draft_tokens": 8781,
+          "accepted_tokens": 136,
+          "acceptance": 0.015487985423072543,
+          "mean_acceptance_length": 1.0464639562692177
+        },
+        "samples": [
+          {
+            "input": "070aeb42f5b97bab151960678fcb72fc10de503868d3192e2c811a933c913246",
+            "output": "456aaf532fd55687e0d55d07908b88bb53f398562593641365bd700d4cf56bef",
+            "tokens": 256,
+            "ttft_ms": 153.05,
+            "decode_tps": 14.99663545014323
+          },
+          {
+            "input": "453bbb5540a308e78ab5738622e7aebb11191a563d64074bd40c44b5df2ec251",
+            "output": "a5d5861575886e019d37e20547e175f9bc40f34fb772692acb52aa2db361bb38",
+            "tokens": 256,
+            "ttft_ms": 153.19,
+            "decode_tps": 15.575106520535659
+          },
+          {
+            "input": "d6889260931375f89883dbe3ec20456d6aaecd7a071e285d26558357fe1fd3d4",
+            "output": "2c7696512ae7488edf0a1f3c4fe2acf22de06f5345cabc4ca4b3f93abcc1d32b",
+            "tokens": 256,
+            "ttft_ms": 153.51,
+            "decode_tps": 15.098884322695612
+          },
+          {
+            "input": "53cf0fcba9210f27af09e1534a6b59cd1da718461209197d84c6fdf95250617f",
+            "output": "697b3feb547b4c939422b7aa9260fd1e63e576518090f7328d4e09112bd26bb1",
+            "tokens": 256,
+            "ttft_ms": 83.75,
+            "decode_tps": 15.57282632180535
+          },
+          {
+            "input": "070aeb42f5b97bab151960678fcb72fc10de503868d3192e2c811a933c913246",
+            "output": "456aaf532fd55687e0d55d07908b88bb53f398562593641365bd700d4cf56bef",
+            "tokens": 256,
+            "ttft_ms": 154.63,
+            "decode_tps": 15.43238416367384
+          },
+          {
+            "input": "453bbb5540a308e78ab5738622e7aebb11191a563d64074bd40c44b5df2ec251",
+            "output": "1c08703081209cf1c964143d24100879cbf864e8fdeb0469f57cbeb6838bebdc",
+            "tokens": 256,
+            "ttft_ms": 154.55,
+            "decode_tps": 15.605137619240967
+          },
+          {
+            "input": "d6889260931375f89883dbe3ec20456d6aaecd7a071e285d26558357fe1fd3d4",
+            "output": "2c7696512ae7488edf0a1f3c4fe2acf22de06f5345cabc4ca4b3f93abcc1d32b",
+            "tokens": 256,
+            "ttft_ms": 84.54,
+            "decode_tps": 15.538494701649736
+          },
+          {
+            "input": "53cf0fcba9210f27af09e1534a6b59cd1da718461209197d84c6fdf95250617f",
+            "output": "f641a3a9cd28ad26fae2f5b4bcc2ca9a3164e3fa6a77b848d381cdfa5d494c24",
+            "tokens": 256,
+            "ttft_ms": 154.3,
+            "decode_tps": 16.137351088068055
+          },
+          {
+            "input": "070aeb42f5b97bab151960678fcb72fc10de503868d3192e2c811a933c913246",
+            "output": "456aaf532fd55687e0d55d07908b88bb53f398562593641365bd700d4cf56bef",
+            "tokens": 256,
+            "ttft_ms": 154.46,
+            "decode_tps": 15.421153885172474
+          },
+          {
+            "input": "453bbb5540a308e78ab5738622e7aebb11191a563d64074bd40c44b5df2ec251",
+            "output": "1c08703081209cf1c964143d24100879cbf864e8fdeb0469f57cbeb6838bebdc",
+            "tokens": 256,
+            "ttft_ms": 154.11,
+            "decode_tps": 15.594016210969768
+          },
+          {
+            "input": "d6889260931375f89883dbe3ec20456d6aaecd7a071e285d26558357fe1fd3d4",
+            "output": "2c7696512ae7488edf0a1f3c4fe2acf22de06f5345cabc4ca4b3f93abcc1d32b",
+            "tokens": 256,
+            "ttft_ms": 84.64,
+            "decode_tps": 15.527995679500656
+          },
+          {
+            "input": "53cf0fcba9210f27af09e1534a6b59cd1da718461209197d84c6fdf95250617f",
+            "output": "f641a3a9cd28ad26fae2f5b4bcc2ca9a3164e3fa6a77b848d381cdfa5d494c24",
+            "tokens": 256,
+            "ttft_ms": 155.02,
+            "decode_tps": 16.129365496264715
+          }
+        ],
+        "decode_tps": 15.555660511727542,
+        "total_tps": 61.349821735068296,
+        "ttft_ms": 153.81,
+        "identical": 4,
+        "compared": 12,
+        "decode_ratio": 0.9882946063515258,
+        "total_ratio": 0.9788858830961785
+      }
+    ],
+    "tool_match": true,
+    "all_match": false
+  },
+  {
+    "model": [
+      "llm-jp/llm-jp-4.1-8b-thinking-interleaved-sft",
+      "9197df6cc00fb3293453100e18d093dc2338acbd"
+    ],
+    "adapter": "base",
+    "gpu": "NVIDIA L4, 23034 MiB, 580.82.07",
+    "k": 4,
+    "method": "ngram_gpu:4",
+    "tool": {
+      "valid_bash": true,
+      "finish": "tool_calls",
+      "input": "6892d10a2d8c2ef3fa9aa42db4ebe607cb2dda52f32527918c9e824f408339a9",
+      "output": "5c12a992d137b6a6bc89209ebc7db9a6c4c97ac04bf78fc32a6fc72c125b0178"
+    },
+    "length": 256,
+    "repeats": 3,
+    "context": 16384,
+    "batches": [
+      {
+        "concurrency": 1,
+        "draft_stats": {
+          "drafts": 736,
+          "draft_tokens": 2944,
+          "accepted_tokens": 33,
+          "acceptance": 0.011209239130434782,
+          "mean_acceptance_length": 1.044836956521739
+        },
+        "samples": [
+          {
+            "input": "070aeb42f5b97bab151960678fcb72fc10de503868d3192e2c811a933c913246",
+            "output": "456aaf532fd55687e0d55d07908b88bb53f398562593641365bd700d4cf56bef",
+            "tokens": 256,
+            "ttft_ms": 84.37,
+            "decode_tps": 15.672497257451681
+          },
+          {
+            "input": "453bbb5540a308e78ab5738622e7aebb11191a563d64074bd40c44b5df2ec251",
+            "output": "9b8c7b64646f729f93ea15bf35b1cba057dc46af2433fe79a617eb7f3b598a43",
+            "tokens": 256,
+            "ttft_ms": 84.44,
+            "decode_tps": 15.936588143287777
+          },
+          {
+            "input": "d6889260931375f89883dbe3ec20456d6aaecd7a071e285d26558357fe1fd3d4",
+            "output": "2c7696512ae7488edf0a1f3c4fe2acf22de06f5345cabc4ca4b3f93abcc1d32b",
+            "tokens": 256,
+            "ttft_ms": 83.06,
+            "decode_tps": 15.792049197291147
+          }
+        ],
+        "decode_tps": 15.792049197291147,
+        "total_tps": 15.77245855178354,
+        "ttft_ms": 84.37,
+        "identical": 0,
+        "compared": 3,
+        "decode_ratio": 0.9696881883586448,
+        "total_ratio": 0.9690733566792714
+      },
+      {
+        "concurrency": 4,
+        "draft_stats": {
+          "drafts": 2916,
+          "draft_tokens": 11664,
+          "accepted_tokens": 147,
+          "acceptance": 0.012602880658436214,
+          "mean_acceptance_length": 1.050411522633745
+        },
+        "samples": [
+          {
+            "input": "070aeb42f5b97bab151960678fcb72fc10de503868d3192e2c811a933c913246",
+            "output": "7fcce3338b818a9143e54481fa861bc0abe02c966ba29ca89230cae2d0444d59",
+            "tokens": 256,
+            "ttft_ms": 159.91,
+            "decode_tps": 15.615024984260375
+          },
+          {
+            "input": "453bbb5540a308e78ab5738622e7aebb11191a563d64074bd40c44b5df2ec251",
+            "output": "d27c66b4ffc27073e836e7ade601bc7579e056ad854d0c11daae0e9366c5d4c3",
+            "tokens": 256,
+            "ttft_ms": 160.11,
+            "decode_tps": 16.160236421434842
+          },
+          {
+            "input": "d6889260931375f89883dbe3ec20456d6aaecd7a071e285d26558357fe1fd3d4",
+            "output": "5f73639b7ea98ed0540ed559f6762000fef6b6139dba976268fb1b5962edc26a",
+            "tokens": 256,
+            "ttft_ms": 160.04,
+            "decode_tps": 15.067332080853234
+          },
+          {
+            "input": "53cf0fcba9210f27af09e1534a6b59cd1da718461209197d84c6fdf95250617f",
+            "output": "8dbeaaf99cc86cc53be832739da8e01bdd98ddba2178afefd2dab6aed752ae28",
+            "tokens": 256,
+            "ttft_ms": 85.82,
+            "decode_tps": 14.842233402674768
+          },
+          {
+            "input": "070aeb42f5b97bab151960678fcb72fc10de503868d3192e2c811a933c913246",
+            "output": "2bfc09e37d0d75f537c6aaa65304ad74662f935544c227c22040fefc4d669f8e",
+            "tokens": 256,
+            "ttft_ms": 161.53,
+            "decode_tps": 15.680523069978477
+          },
+          {
+            "input": "453bbb5540a308e78ab5738622e7aebb11191a563d64074bd40c44b5df2ec251",
+            "output": "a92eb55b42cfba480f13158033d5650c919b20ca1b6ca44414183cbed31a036c",
+            "tokens": 256,
+            "ttft_ms": 86.46,
+            "decode_tps": 15.535842113448254
+          },
+          {
+            "input": "d6889260931375f89883dbe3ec20456d6aaecd7a071e285d26558357fe1fd3d4",
+            "output": "0d7bd9f0b25fa6ad626c8d72a8b229d3029e101a442e3bc9de87b84933d9f869",
+            "tokens": 256,
+            "ttft_ms": 161.97,
+            "decode_tps": 15.4195548446535
+          },
+          {
+            "input": "53cf0fcba9210f27af09e1534a6b59cd1da718461209197d84c6fdf95250617f",
+            "output": "8dbeaaf99cc86cc53be832739da8e01bdd98ddba2178afefd2dab6aed752ae28",
+            "tokens": 256,
+            "ttft_ms": 161.54,
+            "decode_tps": 15.250253007034932
+          },
+          {
+            "input": "070aeb42f5b97bab151960678fcb72fc10de503868d3192e2c811a933c913246",
+            "output": "7fcce3338b818a9143e54481fa861bc0abe02c966ba29ca89230cae2d0444d59",
+            "tokens": 256,
+            "ttft_ms": 162.03,
+            "decode_tps": 15.59890332912142
+          },
+          {
+            "input": "453bbb5540a308e78ab5738622e7aebb11191a563d64074bd40c44b5df2ec251",
+            "output": "d27c66b4ffc27073e836e7ade601bc7579e056ad854d0c11daae0e9366c5d4c3",
+            "tokens": 256,
+            "ttft_ms": 161.98,
+            "decode_tps": 16.13988547760457
+          },
+          {
+            "input": "d6889260931375f89883dbe3ec20456d6aaecd7a071e285d26558357fe1fd3d4",
+            "output": "5f73639b7ea98ed0540ed559f6762000fef6b6139dba976268fb1b5962edc26a",
+            "tokens": 256,
+            "ttft_ms": 162.42,
+            "decode_tps": 15.472826682730593
+          },
+          {
+            "input": "53cf0fcba9210f27af09e1534a6b59cd1da718461209197d84c6fdf95250617f",
+            "output": "8dbeaaf99cc86cc53be832739da8e01bdd98ddba2178afefd2dab6aed752ae28",
+            "tokens": 256,
+            "ttft_ms": 87.45,
+            "decode_tps": 15.233667707389058
+          }
+        ],
+        "decode_tps": 15.504334398089423,
+        "total_tps": 60.65068137265285,
+        "ttft_ms": 160.82,
+        "identical": 0,
+        "compared": 12,
+        "decode_ratio": 0.9850337148429141,
+        "total_ratio": 0.9677305347721583
+      }
+    ],
+    "tool_match": false,
+    "all_match": false
+  },
+  {
+    "model": [
+      "llm-jp/llm-jp-4.1-8b-thinking",
+      "7c19bc90e49b717381e4f474ee95964c05217a28"
+    ],
+    "adapter": "base",
+    "gpu": "NVIDIA L4, 23034 MiB, 580.82.07",
+    "k": 0,
+    "method": "off",
+    "tool": {
+      "valid_bash": true,
+      "finish": "tool_calls",
+      "input": "6892d10a2d8c2ef3fa9aa42db4ebe607cb2dda52f32527918c9e824f408339a9",
+      "output": "5d83740abd54b8393ee108538b21847308f9033cc3ef45d9ce04286d8cd62db8"
+    },
+    "length": 256,
+    "repeats": 3,
+    "context": 16384,
+    "batches": [
+      {
+        "concurrency": 1,
+        "draft_stats": null,
+        "samples": [
+          {
+            "input": "070aeb42f5b97bab151960678fcb72fc10de503868d3192e2c811a933c913246",
+            "output": "886f797b1cf920a3f7b4d953cd74a6251b80a8c8e2dde8f2975089abd97c7fc0",
+            "tokens": 256,
+            "ttft_ms": 71.06,
+            "decode_tps": 16.339682693931028
+          },
+          {
+            "input": "453bbb5540a308e78ab5738622e7aebb11191a563d64074bd40c44b5df2ec251",
+            "output": "b3266a97dcaa702c1e940ab3577dd63d75ed856b14d2a589e0dd253c057ed04d",
+            "tokens": 256,
+            "ttft_ms": 70.8,
+            "decode_tps": 16.33541823756093
+          },
+          {
+            "input": "d6889260931375f89883dbe3ec20456d6aaecd7a071e285d26558357fe1fd3d4",
+            "output": "ba796fe2adf8b376b3b710299ba7d2ae6a646616e075f8880542bfaa05133679",
+            "tokens": 256,
+            "ttft_ms": 68.53,
+            "decode_tps": 16.333338370684324
+          }
+        ],
+        "decode_tps": 16.33541823756093,
+        "total_tps": 16.325024569383576,
+        "ttft_ms": 70.8
+      },
+      {
+        "concurrency": 4,
+        "draft_stats": null,
+        "samples": [
+          {
+            "input": "070aeb42f5b97bab151960678fcb72fc10de503868d3192e2c811a933c913246",
+            "output": "4064c48a647da68cc2b9bc1adb55c6645167e9984ee7ef67b9ea0649afafd842",
+            "tokens": 256,
+            "ttft_ms": 137.54,
+            "decode_tps": 15.782356983599506
+          },
+          {
+            "input": "453bbb5540a308e78ab5738622e7aebb11191a563d64074bd40c44b5df2ec251",
+            "output": "c84c04c2748a8d0aefae0f0e2b86bfb6f2a65d68478e80cd97444c82768e518b",
+            "tokens": 256,
+            "ttft_ms": 73.13,
+            "decode_tps": 15.781909999118374
+          },
+          {
+            "input": "d6889260931375f89883dbe3ec20456d6aaecd7a071e285d26558357fe1fd3d4",
+            "output": "ba796fe2adf8b376b3b710299ba7d2ae6a646616e075f8880542bfaa05133679",
+            "tokens": 256,
+            "ttft_ms": 137.41,
+            "decode_tps": 15.781736347412942
+          },
+          {
+            "input": "53cf0fcba9210f27af09e1534a6b59cd1da718461209197d84c6fdf95250617f",
+            "output": "82fe1784f02f92e23795e311ab256551bf873c6b0391533585d35e3f9e14ab8f",
+            "tokens": 256,
+            "ttft_ms": 137.97,
+            "decode_tps": 15.78209538555881
+          },
+          {
+            "input": "070aeb42f5b97bab151960678fcb72fc10de503868d3192e2c811a933c913246",
+            "output": "4064c48a647da68cc2b9bc1adb55c6645167e9984ee7ef67b9ea0649afafd842",
+            "tokens": 256,
+            "ttft_ms": 135.98,
+            "decode_tps": 15.738538606361994
+          },
+          {
+            "input": "453bbb5540a308e78ab5738622e7aebb11191a563d64074bd40c44b5df2ec251",
+            "output": "c84c04c2748a8d0aefae0f0e2b86bfb6f2a65d68478e80cd97444c82768e518b",
+            "tokens": 256,
+            "ttft_ms": 135.91,
+            "decode_tps": 15.738167311398332
+          },
+          {
+            "input": "d6889260931375f89883dbe3ec20456d6aaecd7a071e285d26558357fe1fd3d4",
+            "output": "9457bfc36442e87f6c8bc46367a7a6dfb3eb01d9a555277feb5321680f580fa9",
+            "tokens": 256,
+            "ttft_ms": 71.99,
+            "decode_tps": 15.737762949068305
+          },
+          {
+            "input": "53cf0fcba9210f27af09e1534a6b59cd1da718461209197d84c6fdf95250617f",
+            "output": "82fe1784f02f92e23795e311ab256551bf873c6b0391533585d35e3f9e14ab8f",
+            "tokens": 256,
+            "ttft_ms": 136.66,
+            "decode_tps": 15.737993926485931
+          },
+          {
+            "input": "070aeb42f5b97bab151960678fcb72fc10de503868d3192e2c811a933c913246",
+            "output": "4064c48a647da68cc2b9bc1adb55c6645167e9984ee7ef67b9ea0649afafd842",
+            "tokens": 256,
+            "ttft_ms": 138.82,
+            "decode_tps": 15.77269795107647
+          },
+          {
+            "input": "453bbb5540a308e78ab5738622e7aebb11191a563d64074bd40c44b5df2ec251",
+            "output": "c84c04c2748a8d0aefae0f0e2b86bfb6f2a65d68478e80cd97444c82768e518b",
+            "tokens": 256,
+            "ttft_ms": 138.07,
+            "decode_tps": 15.773056653208931
+          },
+          {
+            "input": "d6889260931375f89883dbe3ec20456d6aaecd7a071e285d26558357fe1fd3d4",
+            "output": "ba796fe2adf8b376b3b710299ba7d2ae6a646616e075f8880542bfaa05133679",
+            "tokens": 256,
+            "ttft_ms": 138.45,
+            "decode_tps": 15.772865720939985
+          },
+          {
+            "input": "53cf0fcba9210f27af09e1534a6b59cd1da718461209197d84c6fdf95250617f",
+            "output": "82fe1784f02f92e23795e311ab256551bf873c6b0391533585d35e3f9e14ab8f",
+            "tokens": 256,
+            "ttft_ms": 73.67,
+            "decode_tps": 15.771773255512006
+          }
+        ],
+        "decode_tps": 15.772781836008228,
+        "total_tps": 62.797583174127354,
+        "ttft_ms": 137.035
+      }
+    ]
+  },
+  {
+    "model": [
+      "llm-jp/llm-jp-4.1-8b-thinking",
+      "7c19bc90e49b717381e4f474ee95964c05217a28"
+    ],
+    "adapter": "base",
+    "gpu": "NVIDIA L4, 23034 MiB, 580.82.07",
+    "k": 3,
+    "method": "eagle3:3",
+    "tool": {
+      "valid_bash": true,
+      "finish": "tool_calls",
+      "input": "6892d10a2d8c2ef3fa9aa42db4ebe607cb2dda52f32527918c9e824f408339a9",
+      "output": "5d83740abd54b8393ee108538b21847308f9033cc3ef45d9ce04286d8cd62db8"
+    },
+    "length": 256,
+    "repeats": 3,
+    "context": 16384,
+    "batches": [
+      {
+        "concurrency": 1,
+        "draft_stats": {
+          "drafts": 292,
+          "draft_tokens": 876,
+          "accepted_tokens": 474,
+          "acceptance": 0.541095890410959,
+          "mean_acceptance_length": 2.6232876712328768
+        },
+        "samples": [
+          {
+            "input": "070aeb42f5b97bab151960678fcb72fc10de503868d3192e2c811a933c913246",
+            "output": "71d8ea093e5ea5b7e63916de2dc7101170ab15dfb20e2edf8ade5d42b4832d90",
+            "tokens": 256,
+            "ttft_ms": 142.76,
+            "decode_tps": 32.32412085870462
+          },
+          {
+            "input": "453bbb5540a308e78ab5738622e7aebb11191a563d64074bd40c44b5df2ec251",
+            "output": "fce6a443c6e0c732e2ad9583d1ea5b88aef4a5e1c6c4eebfb55f8de780ad481e",
+            "tokens": 256,
+            "ttft_ms": 152.4,
+            "decode_tps": 36.01960013406207
+          },
+          {
+            "input": "d6889260931375f89883dbe3ec20456d6aaecd7a071e285d26558357fe1fd3d4",
+            "output": "05a123457b0e2b3757bd7bc69a0df217f4869fee930053e3b71cb8e2349d7529",
+            "tokens": 256,
+            "ttft_ms": 152.82,
+            "decode_tps": 38.85208763959042
+          }
+        ],
+        "decode_tps": 36.01960013406207,
+        "total_tps": 35.39695234270093,
+        "ttft_ms": 152.4,
+        "identical": 0,
+        "compared": 3,
+        "decode_ratio": 2.2050001787673983,
+        "total_ratio": 2.1682633427140683
+      },
+      {
+        "concurrency": 4,
+        "draft_stats": {
+          "drafts": 1168,
+          "draft_tokens": 3504,
+          "accepted_tokens": 1902,
+          "acceptance": 0.5428082191780822,
+          "mean_acceptance_length": 2.6284246575342465
+        },
+        "samples": [
+          {
+            "input": "070aeb42f5b97bab151960678fcb72fc10de503868d3192e2c811a933c913246",
+            "output": "71d8ea093e5ea5b7e63916de2dc7101170ab15dfb20e2edf8ade5d42b4832d90",
+            "tokens": 256,
+            "ttft_ms": 160.38,
+            "decode_tps": 31.44886739472404
+          },
+          {
+            "input": "453bbb5540a308e78ab5738622e7aebb11191a563d64074bd40c44b5df2ec251",
+            "output": "fce6a443c6e0c732e2ad9583d1ea5b88aef4a5e1c6c4eebfb55f8de780ad481e",
+            "tokens": 256,
+            "ttft_ms": 160.62,
+            "decode_tps": 35.00400912859128
+          },
+          {
+            "input": "d6889260931375f89883dbe3ec20456d6aaecd7a071e285d26558357fe1fd3d4",
+            "output": "05a123457b0e2b3757bd7bc69a0df217f4869fee930053e3b71cb8e2349d7529",
+            "tokens": 256,
+            "ttft_ms": 160.47,
+            "decode_tps": 37.75486713997406
+          },
+          {
+            "input": "53cf0fcba9210f27af09e1534a6b59cd1da718461209197d84c6fdf95250617f",
+            "output": "592f052301b722226e48fd93d1c007030f50ba80a53d07458c94eb75ca947a64",
+            "tokens": 256,
+            "ttft_ms": 79.02,
+            "decode_tps": 32.30826825037816
+          },
+          {
+            "input": "070aeb42f5b97bab151960678fcb72fc10de503868d3192e2c811a933c913246",
+            "output": "12a8d3dca684a9ecbcd14a1acb9fa17ba318100276d4968f991ed3e01c9afa8a",
+            "tokens": 256,
+            "ttft_ms": 155.77,
+            "decode_tps": 32.04226894685588
+          },
+          {
+            "input": "453bbb5540a308e78ab5738622e7aebb11191a563d64074bd40c44b5df2ec251",
+            "output": "876152fe0112d4b60709d03e8c9f1594b9fb322624a0b2bd063423fc9b4d0beb",
+            "tokens": 256,
+            "ttft_ms": 156.22,
+            "decode_tps": 37.326177458762224
+          },
+          {
+            "input": "d6889260931375f89883dbe3ec20456d6aaecd7a071e285d26558357fe1fd3d4",
+            "output": "ba796fe2adf8b376b3b710299ba7d2ae6a646616e075f8880542bfaa05133679",
+            "tokens": 256,
+            "ttft_ms": 156.32,
+            "decode_tps": 38.17160636507966
+          },
+          {
+            "input": "53cf0fcba9210f27af09e1534a6b59cd1da718461209197d84c6fdf95250617f",
+            "output": "3c9f6b7e03e37e16478e9cfec08ca808168f4b4efb39c126d82adcf27955f8f3",
+            "tokens": 256,
+            "ttft_ms": 156.36,
+            "decode_tps": 32.65498728280543
+          },
+          {
+            "input": "070aeb42f5b97bab151960678fcb72fc10de503868d3192e2c811a933c913246",
+            "output": "12a8d3dca684a9ecbcd14a1acb9fa17ba318100276d4968f991ed3e01c9afa8a",
+            "tokens": 256,
+            "ttft_ms": 155.76,
+            "decode_tps": 32.034410904908825
+          },
+          {
+            "input": "453bbb5540a308e78ab5738622e7aebb11191a563d64074bd40c44b5df2ec251",
+            "output": "876152fe0112d4b60709d03e8c9f1594b9fb322624a0b2bd063423fc9b4d0beb",
+            "tokens": 256,
+            "ttft_ms": 155.77,
+            "decode_tps": 37.31460820229828
+          },
+          {
+            "input": "d6889260931375f89883dbe3ec20456d6aaecd7a071e285d26558357fe1fd3d4",
+            "output": "ba796fe2adf8b376b3b710299ba7d2ae6a646616e075f8880542bfaa05133679",
+            "tokens": 256,
+            "ttft_ms": 156.24,
+            "decode_tps": 38.161720101731156
+          },
+          {
+            "input": "53cf0fcba9210f27af09e1534a6b59cd1da718461209197d84c6fdf95250617f",
+            "output": "3c9f6b7e03e37e16478e9cfec08ca808168f4b4efb39c126d82adcf27955f8f3",
+            "tokens": 256,
+            "ttft_ms": 156.36,
+            "decode_tps": 32.64602917104531
+          }
+        ],
+        "decode_tps": 33.82949820569836,
+        "total_tps": 126.15720265947559,
+        "ttft_ms": 156.28,
+        "identical": 1,
+        "compared": 12,
+        "decode_ratio": 2.1448022649034444,
+        "total_ratio": 2.0089499672250515
+      }
+    ],
+    "tool_match": true,
+    "all_match": false
+  },
+  {
+    "model": [
+      "llm-jp/llm-jp-4.1-8b-thinking",
+      "7c19bc90e49b717381e4f474ee95964c05217a28"
+    ],
+    "adapter": "base",
+    "gpu": "NVIDIA L4, 23034 MiB, 580.82.07",
+    "k": 4,
+    "method": "eagle3:4",
+    "tool": {
+      "valid_bash": true,
+      "finish": "tool_calls",
+      "input": "6892d10a2d8c2ef3fa9aa42db4ebe607cb2dda52f32527918c9e824f408339a9",
+      "output": "a3e0a0d207ff855ff8de4cb57adbe41678fe13b9024252e8df0353cf4a446c04"
+    },
+    "length": 256,
+    "repeats": 3,
+    "context": 16384,
+    "batches": [
+      {
+        "concurrency": 1,
+        "draft_stats": {
+          "drafts": 276,
+          "draft_tokens": 1104,
+          "accepted_tokens": 493,
+          "acceptance": 0.44655797101449274,
+          "mean_acceptance_length": 2.7862318840579707
+        },
+        "samples": [
+          {
+            "input": "070aeb42f5b97bab151960678fcb72fc10de503868d3192e2c811a933c913246",
+            "output": "55f65a6dd3d6bd69e519524b46b9f0e76e82bd5d52c117f576337661ac1c9fe8",
+            "tokens": 256,
+            "ttft_ms": 149.25,
+            "decode_tps": 32.3745432655934
+          },
+          {
+            "input": "453bbb5540a308e78ab5738622e7aebb11191a563d64074bd40c44b5df2ec251",
+            "output": "548748246155075c42681ece488b5ed402de1d421fa9c9e33917be46a7d50cb1",
+            "tokens": 256,
+            "ttft_ms": 82.87,
+            "decode_tps": 34.739288067776286
+          },
+          {
+            "input": "d6889260931375f89883dbe3ec20456d6aaecd7a071e285d26558357fe1fd3d4",
+            "output": "ba796fe2adf8b376b3b710299ba7d2ae6a646616e075f8880542bfaa05133679",
+            "tokens": 256,
+            "ttft_ms": 159.05,
+            "decode_tps": 41.78196459191798
+          }
+        ],
+        "decode_tps": 34.739288067776286,
+        "total_tps": 34.48373220086678,
+        "ttft_ms": 149.25,
+        "identical": 1,
+        "compared": 3,
+        "decode_ratio": 2.1266237302635034,
+        "total_ratio": 2.11232344884421
+      },
+      {
+        "concurrency": 4,
+        "draft_stats": {
+          "drafts": 1116,
+          "draft_tokens": 4464,
+          "accepted_tokens": 1965,
+          "acceptance": 0.44018817204301075,
+          "mean_acceptance_length": 2.760752688172043
+        },
+        "samples": [
+          {
+            "input": "070aeb42f5b97bab151960678fcb72fc10de503868d3192e2c811a933c913246",
+            "output": "55f65a6dd3d6bd69e519524b46b9f0e76e82bd5d52c117f576337661ac1c9fe8",
+            "tokens": 256,
+            "ttft_ms": 164.34,
+            "decode_tps": 29.63594731628121
+          },
+          {
+            "input": "453bbb5540a308e78ab5738622e7aebb11191a563d64074bd40c44b5df2ec251",
+            "output": "548748246155075c42681ece488b5ed402de1d421fa9c9e33917be46a7d50cb1",
+            "tokens": 256,
+            "ttft_ms": 163.98,
+            "decode_tps": 31.654076466710205
+          },
+          {
+            "input": "d6889260931375f89883dbe3ec20456d6aaecd7a071e285d26558357fe1fd3d4",
+            "output": "ba796fe2adf8b376b3b710299ba7d2ae6a646616e075f8880542bfaa05133679",
+            "tokens": 256,
+            "ttft_ms": 163.99,
+            "decode_tps": 38.02564536699147
+          },
+          {
+            "input": "53cf0fcba9210f27af09e1534a6b59cd1da718461209197d84c6fdf95250617f",
+            "output": "953527eb0c760f1e4fde3555db42429ff296450c945e554212322a3c4d7fbac7",
+            "tokens": 256,
+            "ttft_ms": 78.99,
+            "decode_tps": 31.32352183727131
+          },
+          {
+            "input": "070aeb42f5b97bab151960678fcb72fc10de503868d3192e2c811a933c913246",
+            "output": "55f65a6dd3d6bd69e519524b46b9f0e76e82bd5d52c117f576337661ac1c9fe8",
+            "tokens": 256,
+            "ttft_ms": 167.32,
+            "decode_tps": 29.627339567527923
+          },
+          {
+            "input": "453bbb5540a308e78ab5738622e7aebb11191a563d64074bd40c44b5df2ec251",
+            "output": "548748246155075c42681ece488b5ed402de1d421fa9c9e33917be46a7d50cb1",
+            "tokens": 256,
+            "ttft_ms": 168.03,
+            "decode_tps": 31.64372001379481
+          },
+          {
+            "input": "d6889260931375f89883dbe3ec20456d6aaecd7a071e285d26558357fe1fd3d4",
+            "output": "ba796fe2adf8b376b3b710299ba7d2ae6a646616e075f8880542bfaa05133679",
+            "tokens": 256,
+            "ttft_ms": 167.26,
+            "decode_tps": 38.01335769473394
+          },
+          {
+            "input": "53cf0fcba9210f27af09e1534a6b59cd1da718461209197d84c6fdf95250617f",
+            "output": "953527eb0c760f1e4fde3555db42429ff296450c945e554212322a3c4d7fbac7",
+            "tokens": 256,
+            "ttft_ms": 81.85,
+            "decode_tps": 31.312082700443305
+          },
+          {
+            "input": "070aeb42f5b97bab151960678fcb72fc10de503868d3192e2c811a933c913246",
+            "output": "55f65a6dd3d6bd69e519524b46b9f0e76e82bd5d52c117f576337661ac1c9fe8",
+            "tokens": 256,
+            "ttft_ms": 167.79,
+            "decode_tps": 29.619671696481433
+          },
+          {
+            "input": "453bbb5540a308e78ab5738622e7aebb11191a563d64074bd40c44b5df2ec251",
+            "output": "548748246155075c42681ece488b5ed402de1d421fa9c9e33917be46a7d50cb1",
+            "tokens": 256,
+            "ttft_ms": 167.9,
+            "decode_tps": 31.64273781905033
+          },
+          {
+            "input": "d6889260931375f89883dbe3ec20456d6aaecd7a071e285d26558357fe1fd3d4",
+            "output": "ba796fe2adf8b376b3b710299ba7d2ae6a646616e075f8880542bfaa05133679",
+            "tokens": 256,
+            "ttft_ms": 81.89,
+            "decode_tps": 37.99871584487172
+          },
+          {
+            "input": "53cf0fcba9210f27af09e1534a6b59cd1da718461209197d84c6fdf95250617f",
+            "output": "953527eb0c760f1e4fde3555db42429ff296450c945e554212322a3c4d7fbac7",
+            "tokens": 256,
+            "ttft_ms": 168.31,
+            "decode_tps": 31.314732848672307
+          }
+        ],
+        "decode_tps": 31.48312982816082,
+        "total_tps": 116.69049581744127,
+        "ttft_ms": 165.8,
+        "identical": 2,
+        "compared": 12,
+        "decode_ratio": 1.9960416720078442,
+        "total_ratio": 1.8582004261832459
+      }
+    ],
+    "tool_match": false,
+    "all_match": false
+  }
+]

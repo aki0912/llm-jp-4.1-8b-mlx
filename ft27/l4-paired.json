@@ -1,0 +1,211 @@
+{
+  "setup": {
+    "date_jst": "2026-12-17",
+    "measurement": "development",
+    "gpu": "NVIDIA L4",
+    "same_gpu": true,
+    "model": "llm-jp/llm-jp-4.1-8b-thinking",
+    "revision": "7c19bc90e49b717381e4f474ee95964c05217a28",
+    "dtype": "bfloat16",
+    "draft_model": "llm-jp/llm-jp-4.1-8b-thinking-eagle3",
+    "draft_revision": "1091189b0e68bcb63a1274989a2e9d8d5f682b13",
+    "vllm": "0.31.0",
+    "llm_jp_vllm": "0.1.1",
+    "harbor": "0.27.0",
+    "mini_swe_agent": "2.4.6",
+    "task_revision": "e875363771d75d93d1cfd5c75dc860ac6ee16c72",
+    "parallel": 2,
+    "context_per_request": 16384,
+    "gpu_memory_utilization": 0.97,
+    "attempts_per_task_per_mode": 1,
+    "agent_timeout_seconds": 7200,
+    "generation_config": "model default",
+    "warmup_included": false,
+    "order": [
+      "off",
+      "eagle3"
+    ],
+    "cu_rate_per_hour": 2.73,
+    "estimated_cu_including_setup": 3.62,
+    "observed_cu_debit_after_shutdown": 3.6
+  },
+  "speed_definition": "Request rates include prompt processing and response transfer. Summed request seconds overlap under concurrency and are not job wall time or decode-only speed.",
+  "comparison": {
+    "tasks": 2,
+    "comparable_tasks": 2,
+    "same_reward": 2,
+    "off_only_passed": 0,
+    "eagle3_only_passed": 0,
+    "job_speedup": 2.335719298683388,
+    "request_rate_ratio": 1.8082341927005905,
+    "active_rate_ratio": 2.4149762501555707
+  },
+  "off": {
+    "speculative_tokens": 0,
+    "model_memory_gib": 16.02,
+    "kv_cache_tokens": 30224,
+    "job_wall_seconds": 3034.27722,
+    "score": {
+      "scored": 2,
+      "passed": 0,
+      "checks_passed": 6,
+      "checks_total": 8,
+      "tool_calls": 3,
+      "exceptions": {},
+      "infrastructure_errors": 0
+    },
+    "requests": {
+      "requests": 9,
+      "overlap": {
+        "peak_requests": 2,
+        "active_seconds": 2926.9452682909905,
+        "concurrent_seconds": 547.9947317090118,
+        "tokens_per_active_second": 17.860258805086353
+      },
+      "length_stops": 1,
+      "max_context_tokens": 16384,
+      "successful_requests": 9,
+      "http_errors": 0,
+      "measured_requests": 9,
+      "measurements_missing": 0,
+      "output_tokens": 52276,
+      "summed_request_seconds": 3474.94,
+      "tokens_per_request_second": 15.043712984972402,
+      "median_request_tokens_per_second": 14.94612584419059,
+      "prompt_tokens": 35147,
+      "prompt_measurements_missing": 0,
+      "finish_reasons_at_context_limit": [
+        "length"
+      ]
+    },
+    "trials": [
+      {
+        "task": "cancel-async-tasks",
+        "finished": true,
+        "reward": 0.0,
+        "exception": null,
+        "infrastructure_error": false,
+        "seconds": 658.826387,
+        "output_tokens": 8167,
+        "tool_calls": 2,
+        "checks": {
+          "passed": 5,
+          "total": 6
+        },
+        "agent_exit": "Submitted",
+        "verifier_tests": {
+          "test_run_py_file_exists": "passed",
+          "test_tasks_run_concurrently": "passed",
+          "test_tasks_obey_max_concurrent": "passed",
+          "test_tasks_cancel_below_max_concurrent": "passed",
+          "test_tasks_cancel_at_max_concurrent": "passed",
+          "test_tasks_cancel_above_max_concurrent": "failed"
+        }
+      },
+      {
+        "task": "log-summary-date-ranges",
+        "finished": true,
+        "reward": 0.0,
+        "exception": null,
+        "infrastructure_error": false,
+        "seconds": 3033.968577,
+        "output_tokens": 44109,
+        "tool_calls": 1,
+        "checks": {
+          "passed": 1,
+          "total": 2
+        },
+        "agent_exit": "RepeatedFormatError",
+        "verifier_tests": {
+          "test_summary_file_exists": "passed",
+          "test_summary_structure_and_counts": "failed"
+        }
+      }
+    ]
+  },
+  "eagle3": {
+    "speculative_tokens": 3,
+    "model_memory_gib": 16.95,
+    "kv_cache_tokens": 19696,
+    "job_wall_seconds": 1299.076144,
+    "score": {
+      "scored": 2,
+      "passed": 0,
+      "checks_passed": 1,
+      "checks_total": 8,
+      "tool_calls": 14,
+      "exceptions": {},
+      "infrastructure_errors": 0
+    },
+    "requests": {
+      "requests": 21,
+      "overlap": {
+        "peak_requests": 2,
+        "active_seconds": 1205.9927291249915,
+        "concurrent_seconds": 706.217270875015,
+        "tokens_per_active_second": 43.13210083591545
+      },
+      "length_stops": 0,
+      "max_context_tokens": 16384,
+      "successful_requests": 21,
+      "http_errors": 0,
+      "measured_requests": 21,
+      "measurements_missing": 0,
+      "output_tokens": 52017,
+      "summed_request_seconds": 1912.21,
+      "tokens_per_request_second": 27.20255620460096,
+      "median_request_tokens_per_second": 28.025672371638144,
+      "prompt_tokens": 82972,
+      "prompt_measurements_missing": 0,
+      "finish_reasons_at_context_limit": [
+        "tool_calls"
+      ]
+    },
+    "trials": [
+      {
+        "task": "cancel-async-tasks",
+        "finished": true,
+        "reward": 0.0,
+        "exception": null,
+        "infrastructure_error": false,
+        "seconds": 1298.864079,
+        "output_tokens": 32608,
+        "tool_calls": 12,
+        "checks": {
+          "passed": 1,
+          "total": 6
+        },
+        "agent_exit": "Submitted",
+        "verifier_tests": {
+          "test_run_py_file_exists": "passed",
+          "test_tasks_run_concurrently": "failed",
+          "test_tasks_obey_max_concurrent": "failed",
+          "test_tasks_cancel_below_max_concurrent": "failed",
+          "test_tasks_cancel_at_max_concurrent": "failed",
+          "test_tasks_cancel_above_max_concurrent": "failed"
+        }
+      },
+      {
+        "task": "log-summary-date-ranges",
+        "finished": true,
+        "reward": 0.0,
+        "exception": null,
+        "infrastructure_error": false,
+        "seconds": 811.274688,
+        "output_tokens": 19409,
+        "tool_calls": 2,
+        "checks": {
+          "passed": 0,
+          "total": 2
+        },
+        "agent_exit": "RepeatedFormatError",
+        "verifier_tests": {
+          "test_summary_file_exists": "failed",
+          "test_summary_structure_and_counts": "failed"
+        }
+      }
+    ],
+    "preemptions_observed_minimum": 6,
+    "capacity_wait_observed": true
+  }
+}

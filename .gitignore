@@ -25,3 +25,6 @@ ios/**/*.xcodeproj/xcuserdata/
 ios/**/*.xcworkspace/xcuserdata/
 ios/**/DerivedData/
 .DS_Store
+
+# FT-LLM Colab inputs and private Harbor logs
+.ft27/

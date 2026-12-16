@@ -1,0 +1,364 @@
+{
+  "measurement": "offline_greedy_replay",
+  "date": "2026-12-12",
+  "source": {
+    "device": "NVIDIA L4",
+    "model": "llm-jp/llm-jp-4.1-8b-thinking-interleaved-sft",
+    "revision": "9197df6cc00fb3293453100e18d093dc2338acbd",
+    "dtype": "torch.bfloat16"
+  },
+  "sha256": {
+    "cancel-async-tasks-4096/turn-1.json": "f63d6afff4bf131464981ce6adfeadb0707f78ee94ef18cb64cf09341da80569",
+    "constraints-scheduling-4096/turn-1.json": "4248f1f6e4f362bbdabfb8463207b68655270e13127ec5b4ebacc2cf56642c82",
+    "log-summary-date-ranges-4096/turn-1.json": "775a87d126c0e5144f019e2e44b622af10e245c704e5c6309335094f027f468e",
+    "log-summary-date-ranges-4096/turn-2.json": "1537d0c63ac2a5bb94ffc84c4b576d7e60987336b35cb35fd10a0725fd52fe6e",
+    "openssl-selfsigned-cert-4096/turn-1.json": "c4bc0aba65ee4b703183e11cf9c08b1568397493ffb8f95cd377072e0e6f14d9",
+    "regex-log-4096/turn-1.json": "ce2b1e23676924da51bf41db918623f264355edc52d8f890ea9d1aa9b0378e1c"
+  },
+  "outputs": 6,
+  "task_tokens": {
+    "cancel-async-tasks-4096": 1753,
+    "constraints-scheduling-4096": 4096,
+    "log-summary-date-ranges-4096": 7309,
+    "openssl-selfsigned-cert-4096": 2375,
+    "regex-log-4096": 4096
+  },
+  "variants": [
+    {
+      "k": 1,
+      "min_n": 2,
+      "max_n": 5,
+      "tokens": 19629,
+      "steps": 14037,
+      "terminal_draft": 1,
+      "drafted": 8426,
+      "accepted": 5593,
+      "proposals": 8426,
+      "acceptance": 0.6637787799667695,
+      "tokens_per_step": 1.3983757213079717,
+      "fewer_steps": 0.28488460950634265,
+      "task_steps": {
+        "cancel-async-tasks-4096": 1474,
+        "constraints-scheduling-4096": 3282,
+        "log-summary-date-ranges-4096": 4741,
+        "openssl-selfsigned-cert-4096": 1776,
+        "regex-log-4096": 2764
+      }
+    },
+    {
+      "k": 2,
+      "min_n": 2,
+      "max_n": 5,
+      "tokens": 19629,
+      "steps": 12321,
+      "terminal_draft": 1,
+      "drafted": 13417,
+      "accepted": 7309,
+      "proposals": 6710,
+      "acceptance": 0.5447566520086458,
+      "tokens_per_step": 1.5931336742147553,
+      "fewer_steps": 0.37230628152223755,
+      "task_steps": {
+        "cancel-async-tasks-4096": 1407,
+        "constraints-scheduling-4096": 3047,
+        "log-summary-date-ranges-4096": 3977,
+        "openssl-selfsigned-cert-4096": 1607,
+        "regex-log-4096": 2283
+      }
+    },
+    {
+      "k": 3,
+      "min_n": 2,
+      "max_n": 5,
+      "tokens": 19629,
+      "steps": 11452,
+      "terminal_draft": 2,
+      "drafted": 17515,
+      "accepted": 8179,
+      "proposals": 5841,
+      "acceptance": 0.4669711675706537,
+      "tokens_per_step": 1.7140237513098149,
+      "fewer_steps": 0.4165775128636201,
+      "task_steps": {
+        "cancel-async-tasks-4096": 1361,
+        "constraints-scheduling-4096": 2937,
+        "log-summary-date-ranges-4096": 3539,
+        "openssl-selfsigned-cert-4096": 1513,
+        "regex-log-4096": 2102
+      }
+    },
+    {
+      "k": 4,
+      "min_n": 2,
+      "max_n": 5,
+      "tokens": 19629,
+      "steps": 10955,
+      "terminal_draft": 2,
+      "drafted": 21356,
+      "accepted": 8676,
+      "proposals": 5344,
+      "acceptance": 0.40625585315602175,
+      "tokens_per_step": 1.791784573254222,
+      "fewer_steps": 0.4418971929288298,
+      "task_steps": {
+        "cancel-async-tasks-4096": 1343,
+        "constraints-scheduling-4096": 2873,
+        "log-summary-date-ranges-4096": 3298,
+        "openssl-selfsigned-cert-4096": 1477,
+        "regex-log-4096": 1964
+      }
+    },
+    {
+      "k": 6,
+      "min_n": 2,
+      "max_n": 5,
+      "tokens": 19629,
+      "steps": 10415,
+      "terminal_draft": 2,
+      "drafted": 28762,
+      "accepted": 9216,
+      "proposals": 4804,
+      "acceptance": 0.3204227800570197,
+      "tokens_per_step": 1.88468554968795,
+      "fewer_steps": 0.469407509297468,
+      "task_steps": {
+        "cancel-async-tasks-4096": 1325,
+        "constraints-scheduling-4096": 2812,
+        "log-summary-date-ranges-4096": 3043,
+        "openssl-selfsigned-cert-4096": 1416,
+        "regex-log-4096": 1819
+      }
+    },
+    {
+      "k": 1,
+      "min_n": 3,
+      "max_n": 5,
+      "tokens": 19629,
+      "steps": 14590,
+      "terminal_draft": 1,
+      "drafted": 6884,
+      "accepted": 5040,
+      "proposals": 6884,
+      "acceptance": 0.7321324811156305,
+      "tokens_per_step": 1.345373543522961,
+      "fewer_steps": 0.25671200774364455,
+      "task_steps": {
+        "cancel-async-tasks-4096": 1539,
+        "constraints-scheduling-4096": 3438,
+        "log-summary-date-ranges-4096": 4900,
+        "openssl-selfsigned-cert-4096": 1867,
+        "regex-log-4096": 2846
+      }
+    },
+    {
+      "k": 2,
+      "min_n": 3,
+      "max_n": 5,
+      "tokens": 19629,
+      "steps": 13005,
+      "terminal_draft": 1,
+      "drafted": 10595,
+      "accepted": 6625,
+      "proposals": 5299,
+      "acceptance": 0.6252949504483247,
+      "tokens_per_step": 1.5093425605536333,
+      "fewer_steps": 0.3374598807886291,
+      "task_steps": {
+        "cancel-async-tasks-4096": 1472,
+        "constraints-scheduling-4096": 3231,
+        "log-summary-date-ranges-4096": 4184,
+        "openssl-selfsigned-cert-4096": 1721,
+        "regex-log-4096": 2397
+      }
+    },
+    {
+      "k": 3,
+      "min_n": 3,
+      "max_n": 5,
+      "tokens": 19629,
+      "steps": 12202,
+      "terminal_draft": 2,
+      "drafted": 13481,
+      "accepted": 7429,
+      "proposals": 4496,
+      "acceptance": 0.5510718789407314,
+      "tokens_per_step": 1.6086707097197182,
+      "fewer_steps": 0.37836874012940036,
+      "task_steps": {
+        "cancel-async-tasks-4096": 1441,
+        "constraints-scheduling-4096": 3147,
+        "log-summary-date-ranges-4096": 3757,
+        "openssl-selfsigned-cert-4096": 1637,
+        "regex-log-4096": 2220
+      }
+    },
+    {
+      "k": 4,
+      "min_n": 3,
+      "max_n": 5,
+      "tokens": 19629,
+      "steps": 11702,
+      "terminal_draft": 2,
+      "drafted": 15974,
+      "accepted": 7929,
+      "proposals": 3996,
+      "acceptance": 0.4963690997871541,
+      "tokens_per_step": 1.6774055716971459,
+      "fewer_steps": 0.40384125528554693,
+      "task_steps": {
+        "cancel-async-tasks-4096": 1424,
+        "constraints-scheduling-4096": 3087,
+        "log-summary-date-ranges-4096": 3506,
+        "openssl-selfsigned-cert-4096": 1603,
+        "regex-log-4096": 2082
+      }
+    },
+    {
+      "k": 6,
+      "min_n": 3,
+      "max_n": 5,
+      "tokens": 19629,
+      "steps": 11182,
+      "terminal_draft": 2,
+      "drafted": 20836,
+      "accepted": 8449,
+      "proposals": 3476,
+      "acceptance": 0.4055000959877136,
+      "tokens_per_step": 1.7554104811303881,
+      "fewer_steps": 0.43033267104793926,
+      "task_steps": {
+        "cancel-async-tasks-4096": 1403,
+        "constraints-scheduling-4096": 3029,
+        "log-summary-date-ranges-4096": 3261,
+        "openssl-selfsigned-cert-4096": 1543,
+        "regex-log-4096": 1946
+      }
+    },
+    {
+      "k": 1,
+      "min_n": 4,
+      "max_n": 5,
+      "tokens": 19629,
+      "steps": 14997,
+      "terminal_draft": 1,
+      "drafted": 5900,
+      "accepted": 4633,
+      "proposals": 5900,
+      "acceptance": 0.7852542372881356,
+      "tokens_per_step": 1.3088617723544709,
+      "fewer_steps": 0.23597738040654137,
+      "task_steps": {
+        "cancel-async-tasks-4096": 1581,
+        "constraints-scheduling-4096": 3537,
+        "log-summary-date-ranges-4096": 5029,
+        "openssl-selfsigned-cert-4096": 1935,
+        "regex-log-4096": 2915
+      }
+    },
+    {
+      "k": 2,
+      "min_n": 4,
+      "max_n": 5,
+      "tokens": 19629,
+      "steps": 13530,
+      "terminal_draft": 1,
+      "drafted": 8863,
+      "accepted": 6100,
+      "proposals": 4433,
+      "acceptance": 0.6882545413516867,
+      "tokens_per_step": 1.4507760532150775,
+      "fewer_steps": 0.3107137398746752,
+      "task_steps": {
+        "cancel-async-tasks-4096": 1524,
+        "constraints-scheduling-4096": 3369,
+        "log-summary-date-ranges-4096": 4354,
+        "openssl-selfsigned-cert-4096": 1805,
+        "regex-log-4096": 2478
+      }
+    },
+    {
+      "k": 3,
+      "min_n": 4,
+      "max_n": 5,
+      "tokens": 19629,
+      "steps": 12780,
+      "terminal_draft": 2,
+      "drafted": 11042,
+      "accepted": 6851,
+      "proposals": 3683,
+      "acceptance": 0.6204491939865966,
+      "tokens_per_step": 1.5359154929577465,
+      "fewer_steps": 0.34892251260889495,
+      "task_steps": {
+        "cancel-async-tasks-4096": 1503,
+        "constraints-scheduling-4096": 3300,
+        "log-summary-date-ranges-4096": 3936,
+        "openssl-selfsigned-cert-4096": 1732,
+        "regex-log-4096": 2309
+      }
+    },
+    {
+      "k": 4,
+      "min_n": 4,
+      "max_n": 5,
+      "tokens": 19629,
+      "steps": 12321,
+      "terminal_draft": 2,
+      "drafted": 12883,
+      "accepted": 7310,
+      "proposals": 3224,
+      "acceptance": 0.5674144221066522,
+      "tokens_per_step": 1.5931336742147553,
+      "fewer_steps": 0.37230628152223755,
+      "task_steps": {
+        "cancel-async-tasks-4096": 1487,
+        "constraints-scheduling-4096": 3245,
+        "log-summary-date-ranges-4096": 3710,
+        "openssl-selfsigned-cert-4096": 1701,
+        "regex-log-4096": 2178
+      }
+    },
+    {
+      "k": 6,
+      "min_n": 4,
+      "max_n": 5,
+      "tokens": 19629,
+      "steps": 11833,
+      "terminal_draft": 2,
+      "drafted": 16397,
+      "accepted": 7798,
+      "proposals": 2736,
+      "acceptance": 0.47557480026834176,
+      "tokens_per_step": 1.6588354601538071,
+      "fewer_steps": 0.39716745631463646,
+      "task_steps": {
+        "cancel-async-tasks-4096": 1468,
+        "constraints-scheduling-4096": 3200,
+        "log-summary-date-ranges-4096": 3468,
+        "openssl-selfsigned-cert-4096": 1648,
+        "regex-log-4096": 2049
+      }
+    },
+    {
+      "k": "adaptive",
+      "min_n": 2,
+      "max_n": 5,
+      "tokens": 19629,
+      "steps": 10959,
+      "terminal_draft": 2,
+      "drafted": 17797,
+      "accepted": 8672,
+      "proposals": 5348,
+      "acceptance": 0.48727313592178456,
+      "tokens_per_step": 1.791130577607446,
+      "fewer_steps": 0.44169341280758057,
+      "task_steps": {
+        "cancel-async-tasks-4096": 1371,
+        "constraints-scheduling-4096": 2945,
+        "log-summary-date-ranges-4096": 3223,
+        "openssl-selfsigned-cert-4096": 1514,
+        "regex-log-4096": 1906
+      }
+    }
+  ]
+}
