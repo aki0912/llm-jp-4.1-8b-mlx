@@ -33,10 +33,11 @@ FT-LLM 2027向けに、ColabでBF16の出力と生成速度を比較する[ノ�
 | モデル / 条件 | Pass@1（全 164 問） | 正常完了タスク内 Pass@1 | 平均 Decode 速度 | Peak RAM | 結果 JSON |
 |---|---:|---:|---:|---:|---|
 | 公式 `llm-jp-4.1-8b-thinking` (BF16・196K・`high`) | **89.0%**（公式値） | — | — | — | — |
+| **採用版 3.91 GB 4-bit (`medium`, `T=0.6, top_p=0.9, max=16384`)** | **81.10% (133/164)** | 82.10% (133/162) | 45.9 tok/s | 5.59 GB | [jhumaneval_medium_16k_results.json](experiments/jhumaneval_medium_16k_results.json) |
+| **採用版 3.91 GB 4-bit (`low`, `T=0.0, max=2048`)** | 75.61% (124/164) | 77.50% (124/160) | 69.8 tok/s | 4.57 GB | [jhumaneval_results.json](experiments/jhumaneval_results.json) |
 | **採用版 3.91 GB 4-bit (`high`, `T=0.6, top_p=0.9, max=8092`)** | 71.34% (117/164)<sup>*</sup> | **90.00% (117/130)** | 50.2 tok/s | 4.96 GB | [jhumaneval_official_high_results.json](experiments/jhumaneval_official_high_results.json) |
-| **採用版 3.91 GB 4-bit (`low`, `T=0.0, max=2048`)** | **75.61% (124/164)** | 77.50% (124/160) | 69.8 tok/s | 4.57 GB | [jhumaneval_results.json](experiments/jhumaneval_results.json) |
 
-<sup>*</sup> `high` 条件での未達 47 件のうち 34 件は `max_tokens=8092` 制限による思考（`analysis`）途中の打ち切りです。回答まで到達した 130 件では **90.00%（SyntaxError 0 件）** と、公式 BF16（89.0%）と同等のコード生成精度を維持しています。
+<sup>*</sup> `high` 条件（`max=8092`）の未達 47 件のうち 34 件は思考（`analysis`）途中の打ち切りで、回答まで到達した 130 件では **90.00%（SyntaxError 0 件）**。`medium` + `max=16384` では打ち切りが 2 件まで減り、全体 Pass@1 が **81.10%** へ向上しています。
 
 ## アーキテクチャ
 
