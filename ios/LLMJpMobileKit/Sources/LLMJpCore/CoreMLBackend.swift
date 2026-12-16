@@ -197,7 +197,7 @@ public actor CoreMLBackend: LLMBackend {
             throw CoreMLBackendError.modelNotLoaded
         }
 
-        let formatOpts = ChatFormatOptionsPayload(reasoningEffort: config.reasoningEffort)
+        let formatOpts = ChatFormatOptionsPayload(reasoningEffort: config.reasoningEffort, tools: config.tools)
         let prompt = try tokenizer.formatChat(messages: messages, options: formatOpts)
         let promptIDs = tokenizer.encode(prompt, addSpecialTokens: false)
 
@@ -206,7 +206,7 @@ public actor CoreMLBackend: LLMBackend {
         }
 
         let states = chunkModels.map { $0.makeState() }
-        let initialChannel: StreamChannelKind? = (config.reasoningEffort == .off) ? .final : nil
+        let initialChannel: StreamChannelKind? = (config.reasoningEffort == .off && config.tools.isEmpty) ? .final : nil
         let parser = tokenizer.makeStreamParser(initialChannel: initialChannel)
 
         var metrics = InferenceMetrics()
@@ -277,6 +277,9 @@ public actor CoreMLBackend: LLMBackend {
             case .messageEnd(let ch, let isReturn, let isCall):
                 onEvent(event, metrics)
                 if isReturn || isCall || ch == .final { return metrics }
+            case .toolCall(_, _, let isCall):
+                onEvent(event, metrics)
+                if isCall { return metrics }
             case .none:
                 break
             }

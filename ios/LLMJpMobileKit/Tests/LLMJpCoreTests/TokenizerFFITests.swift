@@ -46,6 +46,8 @@ struct TokenizerFFITests {
                 if ch == .final { answer += text }
             case .messageEnd(_, let isReturn, _):
                 if isReturn { sawReturn = true }
+            case .toolCall:
+                break
             case .none:
                 break
             }
@@ -53,5 +55,56 @@ struct TokenizerFFITests {
         #expect(thinking == "計算中")
         #expect(answer == "391です。")
         #expect(sawReturn)
+    }
+
+    @Test
+    func harmonyToolsFormattingAndStreamingToolCall() throws {
+        let tokURL = Self.repoRoot.appendingPathComponent("models/llm-jp-4.1-8b-thinking-meta/tokenizer.json")
+        let tok = try LlmjpTokenizer(tokenizerJSONURL: tokURL)
+
+        let weatherTool = ToolDefinitionPayload(
+            name: "get_weather",
+            description: "日本国内の指定都市の天気予報を取得する。",
+            parameters: ToolParametersObject(
+                properties: [
+                    "city": ToolParameterSchema(type: "string", description: "市区町村名"),
+                    "date": ToolParameterSchema(type: "string", description: "YYYY-MM-DD"),
+                ],
+                required: ["city", "date"]
+            )
+        )
+
+        let prompt = try tok.formatChat(
+            messages: [
+                ChatMessagePayload(role: "user", content: "明日の東京の天気は？"),
+                ChatMessagePayload(
+                    role: "assistant",
+                    content: "",
+                    toolCalls: [ToolCallPayload(name: "get_weather", arguments: #"{"city":"東京","date":"2026-12-17"}"#)]
+                ),
+                ChatMessagePayload(role: "tool", content: #"{"weather":"晴れ"}"#, name: "get_weather"),
+            ],
+            options: ChatFormatOptionsPayload(
+                currentDate: "2026-12-16",
+                reasoningEffort: .low,
+                tools: [weatherTool]
+            )
+        )
+        #expect(prompt.contains("Calls to these tools must go to the commentary channel: 'functions'."))
+        #expect(prompt.contains("type get_weather = (_: {"))
+        #expect(prompt.contains("<|start|>assistant to=functions.get_weather<|channel|>commentary <|constrain|> json<|message|>{\"city\":\"東京\",\"date\":\"2026-12-17\"}<|call|>"))
+
+        let parser = tok.makeStreamParser(initialChannel: nil)
+        let sim = "<|channel|>analysis<|message|>天気を調べよう。<|end|><|start|>assistant to=functions.get_weather<|channel|>commentary <|constrain|> json<|message|>{\"city\":\"東京\",\"date\":\"2026-12-17\"}<|call|>"
+        var called: [(String, String, Bool)] = []
+        for tid in tok.encode(sim, addSpecialTokens: false) {
+            if case .toolCall(let name, let args, let isCall) = parser.push(tokenID: tid) {
+                called.append((name, args, isCall))
+            }
+        }
+        #expect(called.count == 1)
+        #expect(called.first?.0 == "get_weather")
+        #expect(called.first?.1 == #"{"city":"東京","date":"2026-12-17"}"#)
+        #expect(called.first?.2 == true)
     }
 }

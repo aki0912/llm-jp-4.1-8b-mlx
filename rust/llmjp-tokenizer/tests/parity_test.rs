@@ -1,6 +1,6 @@
 use llmjp_tokenizer::{
     ChatFormatOptions, ChatMessage, HarmonyStreamEvent, LlmjpTokenizer, ReasoningEffort,
-    StreamChannelKind,
+    StreamChannelKind, ToolCall, ToolDefinition,
 };
 use serde::Deserialize;
 use std::path::PathBuf;
@@ -82,6 +82,7 @@ fn test_python_parity_text_and_chat() {
             current_date: "2026-12-15".to_string(),
             reasoning_effort: effort,
             add_generation_prompt: add_gen,
+            tools: Vec::new(),
         };
 
         let rendered = tok.format_chat(&cv.messages, &opts);
@@ -133,6 +134,7 @@ fn test_reasoning_off_prefill_and_stream() {
         content: "こんにちは".to_string(),
         thinking: None,
         name: None,
+        tool_calls: Vec::new(),
     }];
     let opts = ChatFormatOptions {
         model_identity: "You are LLM-jp-4, a large language model trained by LLM-jp.".to_string(),
@@ -140,6 +142,7 @@ fn test_reasoning_off_prefill_and_stream() {
         current_date: "2026-12-15".to_string(),
         reasoning_effort: ReasoningEffort::Off,
         add_generation_prompt: true,
+        tools: Vec::new(),
     };
     let rendered = tok.format_chat(&msgs, &opts);
     assert!(rendered.ends_with("<|start|>assistant<|channel|>analysis<|message|><|end|><|start|>assistant<|channel|>final<|message|>"));
@@ -180,5 +183,136 @@ fn test_pruned_64k_tokenizer_if_present() {
         let dec = tok.decode(&ids, false).unwrap();
         assert_eq!(dec, sample, "64K roundtrip failed for {:?}", sample);
     }
+}
+
+#[test]
+fn test_harmony_tool_formatting_and_stream_parsing() {
+    let tok = load_tokenizer();
+    let weather_tool = ToolDefinition {
+        name: "get_weather".to_string(),
+        description: "日本国内の指定都市の天気予報を取得する。".to_string(),
+        parameters: Some(serde_json::json!({
+            "type": "object",
+            "properties": {
+                "city": { "type": "string", "description": "市区町村名" },
+                "date": { "type": "string", "description": "YYYY-MM-DD" }
+            },
+            "required": ["city", "date"]
+        })),
+    };
+
+    let msgs = vec![
+        ChatMessage {
+            role: "system".to_string(),
+            content: "日本語で簡潔に答えてください。".to_string(),
+            thinking: None,
+            name: None,
+            tool_calls: Vec::new(),
+        },
+        ChatMessage {
+            role: "user".to_string(),
+            content: "明日の東京の天気は？".to_string(),
+            thinking: None,
+            name: None,
+            tool_calls: Vec::new(),
+        },
+        ChatMessage {
+            role: "assistant".to_string(),
+            content: String::new(),
+            thinking: None,
+            name: None,
+            tool_calls: vec![ToolCall {
+                name: "get_weather".to_string(),
+                arguments: r#"{"city":"東京","date":"2026-12-17"}"#.to_string(),
+                content_type: None,
+            }],
+        },
+        ChatMessage {
+            role: "tool".to_string(),
+            content: r#"{"weather":"晴れ"}"#.to_string(),
+            thinking: None,
+            name: Some("get_weather".to_string()),
+            tool_calls: Vec::new(),
+        },
+    ];
+
+    let opts = ChatFormatOptions {
+        model_identity: "You are LLM-jp-4, a large language model trained by LLM-jp.".to_string(),
+        knowledge_cutoff: "2025-12".to_string(),
+        current_date: "2026-12-16".to_string(),
+        reasoning_effort: ReasoningEffort::Low,
+        add_generation_prompt: true,
+        tools: vec![weather_tool.clone()],
+    };
+
+    let rendered = tok.format_chat(&msgs, &opts);
+    assert!(rendered.contains("Calls to these tools must go to the commentary channel: 'functions'."));
+    assert!(rendered.contains("# Tools\n\n## functions\n\nnamespace functions {"));
+    assert!(rendered.contains("type get_weather = (_: {"));
+    assert!(rendered.contains("<|start|>assistant to=functions.get_weather<|channel|>commentary <|constrain|> json<|message|>{\"city\":\"東京\",\"date\":\"2026-12-17\"}<|call|>"));
+    assert!(rendered.contains("<|start|>functions.get_weather to=assistant<|channel|>commentary<|message|>"));
+    assert!(rendered.ends_with("<|start|>assistant"));
+
+    // Reasoning Off with tools must NOT force `<|channel|>final<|message|>` so tool calls remain possible
+    let off_opts = ChatFormatOptions {
+        reasoning_effort: ReasoningEffort::Off,
+        ..opts
+    };
+    let off_rendered = tok.format_chat(&msgs[..2], &off_opts);
+    assert!(off_rendered.ends_with("<|start|>assistant<|channel|>analysis<|message|><|end|><|start|>assistant"));
+
+    // Stream parsing: analysis followed by tool call
+    let sim = "<|channel|>analysis<|message|>東京の明日の天気を調べよう。<|end|><|start|>assistant to=functions.get_weather<|channel|>commentary <|constrain|> json<|message|>{\"city\":\"東京\",\"date\":\"2026-12-17\"}<|call|>";
+    let ids = tok.encode(sim, false).unwrap();
+    let mut parser = tok.create_stream_parser(None);
+    let mut thinking = String::new();
+    let mut calls = Vec::new();
+    for tid in ids {
+        match parser.push_token(&tok, tid) {
+            HarmonyStreamEvent::Delta {
+                channel: StreamChannelKind::Analysis,
+                text,
+            } => thinking.push_str(&text),
+            HarmonyStreamEvent::ToolCall {
+                name,
+                arguments,
+                is_call,
+            } => calls.push((name, arguments, is_call)),
+            _ => {}
+        }
+    }
+    assert_eq!(thinking, "東京の明日の天気を調べよう。");
+    assert_eq!(
+        calls,
+        vec![(
+            "get_weather".to_string(),
+            r#"{"city":"東京","date":"2026-12-17"}"#.to_string(),
+            true
+        )]
+    );
+
+    // Stream parsing: immediate tool call right after `<|start|>assistant` (no analysis block)
+    let sim_direct = " to=functions.search_web<|channel|>commentary <|constrain|> json<|message|>{\"query\":\"東京タワー\"}<|call|>";
+    let direct_ids = tok.encode(sim_direct, false).unwrap();
+    let mut direct_parser = tok.create_stream_parser(None);
+    let mut direct_calls = Vec::new();
+    for tid in direct_ids {
+        if let HarmonyStreamEvent::ToolCall {
+            name,
+            arguments,
+            is_call,
+        } = direct_parser.push_token(&tok, tid)
+        {
+            direct_calls.push((name, arguments, is_call));
+        }
+    }
+    assert_eq!(
+        direct_calls,
+        vec![(
+            "search_web".to_string(),
+            r#"{"query":"東京タワー"}"#.to_string(),
+            true
+        )]
+    );
 }
 

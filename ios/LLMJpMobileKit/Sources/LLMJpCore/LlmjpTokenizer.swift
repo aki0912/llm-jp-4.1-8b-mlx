@@ -19,17 +19,100 @@ public enum ReasoningEffort: String, Codable, CaseIterable, Sendable, Identifiab
     }
 }
 
+public struct ToolCallPayload: Codable, Sendable, Equatable {
+    public var name: String
+    public var arguments: String
+    public var contentType: String?
+
+    enum CodingKeys: String, CodingKey {
+        case name
+        case arguments
+        case contentType = "content_type"
+    }
+
+    public init(name: String, arguments: String, contentType: String? = nil) {
+        self.name = name
+        self.arguments = arguments
+        self.contentType = contentType
+    }
+}
+
+public struct ToolParameterSchema: Codable, Sendable, Equatable {
+    public var type: String
+    public var description: String?
+    public var enumValues: [String]?
+
+    enum CodingKeys: String, CodingKey {
+        case type
+        case description
+        case enumValues = "enum"
+    }
+
+    public init(type: String = "string", description: String? = nil, enumValues: [String]? = nil) {
+        self.type = type
+        self.description = description
+        self.enumValues = enumValues
+    }
+}
+
+public struct ToolParametersObject: Codable, Sendable, Equatable {
+    public var type: String
+    public var properties: [String: ToolParameterSchema]
+    public var required: [String]
+
+    public init(
+        properties: [String: ToolParameterSchema],
+        required: [String] = []
+    ) {
+        self.type = "object"
+        self.properties = properties
+        self.required = required
+    }
+}
+
+public struct ToolDefinitionPayload: Codable, Sendable, Equatable {
+    public var name: String
+    public var description: String
+    public var parameters: ToolParametersObject?
+
+    public init(
+        name: String,
+        description: String,
+        parameters: ToolParametersObject? = nil
+    ) {
+        self.name = name
+        self.description = description
+        self.parameters = parameters
+    }
+}
+
 public struct ChatMessagePayload: Codable, Sendable, Equatable {
     public var role: String
     public var content: String
     public var thinking: String?
     public var name: String?
+    public var toolCalls: [ToolCallPayload]
 
-    public init(role: String, content: String, thinking: String? = nil, name: String? = nil) {
+    enum CodingKeys: String, CodingKey {
+        case role
+        case content
+        case thinking
+        case name
+        case toolCalls = "tool_calls"
+    }
+
+    public init(
+        role: String,
+        content: String,
+        thinking: String? = nil,
+        name: String? = nil,
+        toolCalls: [ToolCallPayload] = []
+    ) {
         self.role = role
         self.content = content
         self.thinking = thinking
         self.name = name
+        self.toolCalls = toolCalls
     }
 }
 
@@ -39,6 +122,7 @@ public struct ChatFormatOptionsPayload: Codable, Sendable {
     public var currentDate: String
     public var reasoningEffort: ReasoningEffort
     public var addGenerationPrompt: Bool
+    public var tools: [ToolDefinitionPayload]
 
     enum CodingKeys: String, CodingKey {
         case modelIdentity = "model_identity"
@@ -46,6 +130,7 @@ public struct ChatFormatOptionsPayload: Codable, Sendable {
         case currentDate = "current_date"
         case reasoningEffort = "reasoning_effort"
         case addGenerationPrompt = "add_generation_prompt"
+        case tools
     }
 
     public init(
@@ -53,13 +138,15 @@ public struct ChatFormatOptionsPayload: Codable, Sendable {
         knowledgeCutoff: String = "2025-12",
         currentDate: String = Self.todayISO(),
         reasoningEffort: ReasoningEffort = .low,
-        addGenerationPrompt: Bool = true
+        addGenerationPrompt: Bool = true,
+        tools: [ToolDefinitionPayload] = []
     ) {
         self.modelIdentity = modelIdentity
         self.knowledgeCutoff = knowledgeCutoff
         self.currentDate = currentDate
         self.reasoningEffort = reasoningEffort
         self.addGenerationPrompt = addGenerationPrompt
+        self.tools = tools
     }
 
     public static func todayISO() -> String {
@@ -81,6 +168,7 @@ public enum StreamChannelKind: String, Codable, Sendable {
 public enum HarmonyStreamEvent: Sendable, Equatable {
     case delta(channel: StreamChannelKind, text: String)
     case messageEnd(channel: StreamChannelKind, isReturn: Bool, isCall: Bool)
+    case toolCall(name: String, arguments: String, isCall: Bool)
     case none
 }
 
@@ -88,6 +176,8 @@ private struct RawStreamEvent: Decodable {
     let kind: String
     let channel: StreamChannelKind?
     let text: String?
+    let name: String?
+    let arguments: String?
     let is_return: Bool?
     let is_call: Bool?
 }
@@ -209,6 +299,12 @@ public final class HarmonyStreamParser {
                 channel: raw.channel ?? .other,
                 isReturn: raw.is_return ?? false,
                 isCall: raw.is_call ?? false
+            )
+        case "tool_call":
+            return .toolCall(
+                name: raw.name ?? "",
+                arguments: raw.arguments ?? "",
+                isCall: raw.is_call ?? true
             )
         default:
             return .none

@@ -37,6 +37,8 @@ public struct GenerationConfig: Sendable {
     /// Optional thinking token budget (`analysis` channel). When reached, forces a clean Harmony transition
     /// into `<|channel|>final<|message|>` so the model always finishes with an answer (nil = unlimited).
     public var maxThinkingTokens: Int?
+    /// Native Harmony function tool definitions exposed under `namespace functions`.
+    public var tools: [ToolDefinitionPayload]
 
     public init(
         maxNewTokens: Int = 1024,
@@ -49,7 +51,8 @@ public struct GenerationConfig: Sendable {
         adaptiveDraftK: Bool = true,
         useTreeAttention: Bool = true,
         reusePrefixCache: Bool = true,
-        maxThinkingTokens: Int? = nil
+        maxThinkingTokens: Int? = nil,
+        tools: [ToolDefinitionPayload] = []
     ) {
         self.maxNewTokens = maxNewTokens
         self.temperature = temperature
@@ -62,6 +65,7 @@ public struct GenerationConfig: Sendable {
         self.useTreeAttention = useTreeAttention
         self.reusePrefixCache = reusePrefixCache
         self.maxThinkingTokens = maxThinkingTokens
+        self.tools = tools
     }
 }
 

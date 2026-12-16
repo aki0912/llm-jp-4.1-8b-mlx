@@ -6,6 +6,7 @@ public enum LLMJpStreamChunk: Sendable, Equatable {
     case thinking(String)
     case answer(String)
     case toolCall(String)
+    case structuredToolCall(ToolCallPayload)
     case completed(InferenceMetrics)
 }
 
@@ -49,10 +50,18 @@ public final class LLMJpClient: Sendable {
     /// Pre-warms the Harmony system prompt prefix KV cache (MLX only) so even Turn 1 achieves sub-100 ms TTFT.
     public func prewarmSystemPrompt(
         reasoning: ReasoningEffort = .low,
-        systemPrompt: String? = nil
+        systemPrompt: String? = nil,
+        tools: [ToolDefinitionPayload] = []
     ) async throws {
         if let mlx = backend as? MLXBackend {
-            try await mlx.prewarmSystemPrompt(reasoning: reasoning, systemPrompt: systemPrompt)
+            try await mlx.prewarmSystemPrompt(reasoning: reasoning, systemPrompt: systemPrompt, tools: tools)
+        }
+    }
+
+    /// Clears the multi-turn prefix KV cache (MLX only), e.g. when switching threads or freeing memory.
+    public func resetPrefixCache() async {
+        if let mlx = backend as? MLXBackend {
+            await mlx.resetPrefixCache()
         }
     }
 
@@ -91,7 +100,8 @@ public final class LLMJpClient: Sendable {
                         messages: messages,
                         config: config
                     ) { event, _ in
-                        if case .delta(let ch, let text) = event {
+                        switch event {
+                        case .delta(let ch, let text):
                             switch ch {
                             case .analysis:
                                 continuation.yield(.thinking(text))
@@ -100,6 +110,10 @@ public final class LLMJpClient: Sendable {
                             case .commentary:
                                 continuation.yield(.toolCall(text))
                             }
+                        case .toolCall(let name, let arguments, _):
+                            continuation.yield(.structuredToolCall(ToolCallPayload(name: name, arguments: arguments)))
+                        case .messageEnd, .none:
+                            break
                         }
                     }
                     continuation.yield(.completed(finalMetrics))

@@ -183,7 +183,8 @@ public actor MLXBackend: LLMBackend {
     public func prewarmSystemPrompt(
         reasoning: ReasoningEffort = .low,
         systemPrompt: String? = nil,
-        kvBits: Int? = nil
+        kvBits: Int? = nil,
+        tools: [ToolDefinitionPayload] = []
     ) async throws {
         #if canImport(MLX) && canImport(MLXLLM) && canImport(MLXLMCommon)
         guard let tokenizer, let target = eagleTarget else { return }
@@ -191,7 +192,7 @@ public actor MLXBackend: LLMBackend {
         if let systemPrompt, !systemPrompt.isEmpty {
             msgs.append(ChatMessagePayload(role: "system", content: systemPrompt))
         }
-        let opts = ChatFormatOptionsPayload(reasoningEffort: reasoning, addGenerationPrompt: false)
+        let opts = ChatFormatOptionsPayload(reasoningEffort: reasoning, addGenerationPrompt: false, tools: tools)
         let prefixText = try tokenizer.formatChat(messages: msgs, options: opts)
         let prefixIDs = tokenizer.encode(prefixText, addSpecialTokens: false)
         guard prefixIDs.count >= 4 else { return }
@@ -248,12 +249,12 @@ public actor MLXBackend: LLMBackend {
             throw MLXBackendError.modelNotLoaded
         }
 
-        let formatOpts = ChatFormatOptionsPayload(reasoningEffort: config.reasoningEffort)
+        let formatOpts = ChatFormatOptionsPayload(reasoningEffort: config.reasoningEffort, tools: config.tools)
         let prompt = try tokenizer.formatChat(messages: messages, options: formatOpts)
         let promptIDs = tokenizer.encode(prompt, addSpecialTokens: false)
         guard !promptIDs.isEmpty else { return InferenceMetrics() }
 
-        let initialChannel: StreamChannelKind? = (config.reasoningEffort == .off) ? .final : nil
+        let initialChannel: StreamChannelKind? = (config.reasoningEffort == .off && config.tools.isEmpty) ? .final : nil
         let parser = tokenizer.makeStreamParser(initialChannel: initialChannel)
 
         if let target = eagleTarget {
@@ -507,6 +508,10 @@ public actor MLXBackend: LLMBackend {
                 if ch == .analysis { inAnalysis = false }
                 onEvent(event, metrics)
                 if isReturn || isCall || ch == .final { return true }
+            case .toolCall(_, _, let isCall):
+                inAnalysis = false
+                onEvent(event, metrics)
+                if isCall { return true }
             case .none:
                 break
             }
@@ -1330,6 +1335,9 @@ public actor MLXBackend: LLMBackend {
             case .messageEnd(let ch, let isReturn, let isCall):
                 onEvent(event, metrics)
                 if isReturn || isCall || ch == .final { return metrics }
+            case .toolCall(_, _, let isCall):
+                onEvent(event, metrics)
+                if isCall { return metrics }
             case .none:
                 break
             }
@@ -1404,6 +1412,9 @@ public actor MLXBackend: LLMBackend {
             case .messageEnd(let ch, let isReturn, let isCall):
                 onEvent(event, metrics)
                 if isReturn || isCall || ch == .final { return metrics }
+            case .toolCall(_, _, let isCall):
+                onEvent(event, metrics)
+                if isCall { return metrics }
             case .none:
                 break
             }

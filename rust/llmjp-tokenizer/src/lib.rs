@@ -52,14 +52,33 @@ impl ReasoningEffort {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ToolCall {
+    pub name: String,
+    pub arguments: String,
+    #[serde(default)]
+    pub content_type: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ToolDefinition {
+    pub name: String,
+    pub description: String,
+    #[serde(default)]
+    pub parameters: Option<serde_json::Value>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatMessage {
     pub role: String,
+    #[serde(default)]
     pub content: String,
     #[serde(default)]
     pub thinking: Option<String>,
     #[serde(default)]
     pub name: Option<String>,
+    #[serde(default)]
+    pub tool_calls: Vec<ToolCall>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -74,6 +93,8 @@ pub struct ChatFormatOptions {
     pub reasoning_effort: ReasoningEffort,
     #[serde(default = "default_true")]
     pub add_generation_prompt: bool,
+    #[serde(default)]
+    pub tools: Vec<ToolDefinition>,
 }
 
 fn default_model_identity() -> String {
@@ -213,6 +234,9 @@ impl LlmjpTokenizer {
         s.push_str(opts.reasoning_effort.as_template_str());
         s.push_str("\n\n");
         s.push_str("# Valid channels: analysis, commentary, final. Channel must be included for every message.");
+        if !opts.tools.is_empty() {
+            s.push_str("\nCalls to these tools must go to the commentary channel: 'functions'.");
+        }
         s.push_str("<|end|>");
 
         // Extract optional leading system / developer message
@@ -223,12 +247,21 @@ impl LlmjpTokenizer {
             _ => (None, messages),
         };
 
-        if let Some(dev) = developer_msg {
-            if !dev.is_empty() {
-                s.push_str("<|start|>developer<|message|># Instructions\n\n");
-                s.push_str(dev);
-                s.push_str("\n\n<|end|>");
+        let has_dev = developer_msg.is_some_and(|d| !d.is_empty());
+        if has_dev || !opts.tools.is_empty() {
+            s.push_str("<|start|>developer<|message|>");
+            if let Some(dev) = developer_msg {
+                if !dev.is_empty() {
+                    s.push_str("# Instructions\n\n");
+                    s.push_str(dev);
+                    s.push_str("\n\n");
+                }
             }
+            if !opts.tools.is_empty() {
+                s.push_str("# Tools\n\n");
+                render_tool_namespace(&mut s, "functions", &opts.tools);
+            }
+            s.push_str("<|end|>");
         }
 
         let total = loop_messages.len();
@@ -241,7 +274,39 @@ impl LlmjpTokenizer {
                     s.push_str("<|end|>");
                 }
                 "assistant" => {
-                    if is_last && !opts.add_generation_prompt {
+                    if !msg.tool_calls.is_empty() {
+                        if is_last && !opts.add_generation_prompt {
+                            if let Some(ref thinking) = msg.thinking {
+                                if !thinking.is_empty() {
+                                    s.push_str("<|start|>assistant<|channel|>analysis<|message|>");
+                                    s.push_str(thinking);
+                                    s.push_str("<|end|>");
+                                }
+                            } else if !msg.content.is_empty() {
+                                s.push_str("<|start|>assistant<|channel|>analysis<|message|>");
+                                s.push_str(&msg.content);
+                                s.push_str("<|end|>");
+                            }
+                        }
+                        let call_total = msg.tool_calls.len();
+                        for (c_idx, tc) in msg.tool_calls.iter().enumerate() {
+                            s.push_str("<|start|>assistant to=functions.");
+                            s.push_str(&tc.name);
+                            s.push_str("<|channel|>commentary ");
+                            let ct = tc
+                                .content_type
+                                .as_deref()
+                                .unwrap_or("<|constrain|> json");
+                            s.push_str(ct);
+                            s.push_str("<|message|>");
+                            s.push_str(&tc.arguments);
+                            if c_idx + 1 == call_total {
+                                s.push_str("<|call|>");
+                            } else {
+                                s.push_str("<|end|>");
+                            }
+                        }
+                    } else if is_last && !opts.add_generation_prompt {
                         if let Some(ref thinking) = msg.thinking {
                             s.push_str("<|start|>assistant<|channel|>analysis<|message|>");
                             s.push_str(thinking);
@@ -275,9 +340,15 @@ impl LlmjpTokenizer {
 
         if opts.add_generation_prompt {
             if opts.reasoning_effort == ReasoningEffort::Off {
-                // Fast-path: emit an empty analysis block so the model stays in-distribution,
-                // then prefill directly into the final channel.
-                s.push_str("<|start|>assistant<|channel|>analysis<|message|><|end|><|start|>assistant<|channel|>final<|message|>");
+                if opts.tools.is_empty() {
+                    // Fast-path: emit an empty analysis block so the model stays in-distribution,
+                    // then prefill directly into the final channel.
+                    s.push_str("<|start|>assistant<|channel|>analysis<|message|><|end|><|start|>assistant<|channel|>final<|message|>");
+                } else {
+                    // With tools registered, leave channel open after empty analysis so the model
+                    // can emit either ` to=functions.<name><|channel|>commentary` or `<|channel|>final`.
+                    s.push_str("<|start|>assistant<|channel|>analysis<|message|><|end|><|start|>assistant");
+                }
             } else {
                 s.push_str("<|start|>assistant");
             }
@@ -333,6 +404,12 @@ pub enum HarmonyStreamEvent {
         is_return: bool,
         is_call: bool,
     },
+    /// Completed a structured Harmony function call (`to=functions.<name><|channel|>commentary`).
+    ToolCall {
+        name: String,
+        arguments: String,
+        is_call: bool,
+    },
     /// Token consumed for metadata (role/channel/constrain) or incomplete UTF-8 sequence.
     None,
 }
@@ -342,8 +419,10 @@ pub enum HarmonyStreamEvent {
 pub struct HarmonyStreamParser {
     ids: HarmonyTokenIds,
     section: HarmonySection,
+    role_tokens: Vec<u32>,
     channel_tokens: Vec<u32>,
     channel_kind: StreamChannelKind,
+    recipient: Option<String>,
     content_tokens: Vec<u32>,
     emitted_content_bytes: usize,
 }
@@ -354,13 +433,17 @@ impl HarmonyStreamParser {
             Some("final") => (HarmonySection::Content, StreamChannelKind::Final),
             Some("analysis") => (HarmonySection::Content, StreamChannelKind::Analysis),
             Some("commentary") => (HarmonySection::Content, StreamChannelKind::Commentary),
-            _ => (HarmonySection::None, StreamChannelKind::Other),
+            // Generation prompt ends with `<|start|>assistant`, so any tokens before `<|channel|>`
+            // (such as ` to=functions.get_weather`) belong to the Role header section.
+            _ => (HarmonySection::Role, StreamChannelKind::Other),
         };
         Self {
             ids,
             section,
+            role_tokens: Vec::new(),
             channel_tokens: Vec::new(),
             channel_kind,
+            recipient: None,
             content_tokens: Vec::new(),
             emitted_content_bytes: 0,
         }
@@ -369,23 +452,28 @@ impl HarmonyStreamParser {
     pub fn push_token(&mut self, tokenizer: &LlmjpTokenizer, token_id: u32) -> HarmonyStreamEvent {
         if token_id == self.ids.start {
             self.section = HarmonySection::Role;
+            self.role_tokens.clear();
             self.channel_tokens.clear();
             self.content_tokens.clear();
             self.emitted_content_bytes = 0;
             self.channel_kind = StreamChannelKind::Other;
+            self.recipient = None;
             return HarmonyStreamEvent::None;
         }
         if token_id == self.ids.channel {
+            self.finalize_role(tokenizer);
             self.section = HarmonySection::Channel;
             self.channel_tokens.clear();
             return HarmonyStreamEvent::None;
         }
         if token_id == self.ids.constrain {
+            self.finalize_role(tokenizer);
             self.finalize_channel(tokenizer);
             self.section = HarmonySection::Constrain;
             return HarmonyStreamEvent::None;
         }
         if token_id == self.ids.message {
+            self.finalize_role(tokenizer);
             self.finalize_channel(tokenizer);
             self.section = HarmonySection::Content;
             self.content_tokens.clear();
@@ -396,10 +484,30 @@ impl HarmonyStreamParser {
             let kind = self.channel_kind;
             let is_return = token_id == self.ids.ret;
             let is_call = token_id == self.ids.call;
+            let recipient = self.recipient.take();
+            let raw_content = if kind == StreamChannelKind::Commentary && recipient.is_some() {
+                tokenizer
+                    .decode(&self.content_tokens, true)
+                    .unwrap_or_default()
+                    .trim()
+                    .to_string()
+            } else {
+                String::new()
+            };
             self.section = HarmonySection::None;
+            self.role_tokens.clear();
             self.channel_tokens.clear();
             self.content_tokens.clear();
             self.emitted_content_bytes = 0;
+            if kind == StreamChannelKind::Commentary {
+                if let Some(name) = recipient {
+                    return HarmonyStreamEvent::ToolCall {
+                        name,
+                        arguments: raw_content,
+                        is_call,
+                    };
+                }
+            }
             return HarmonyStreamEvent::MessageEnd {
                 channel: kind,
                 is_return,
@@ -408,6 +516,10 @@ impl HarmonyStreamParser {
         }
 
         match self.section {
+            HarmonySection::Role => {
+                self.role_tokens.push(token_id);
+                HarmonyStreamEvent::None
+            }
             HarmonySection::Channel => {
                 self.channel_tokens.push(token_id);
                 HarmonyStreamEvent::None
@@ -438,6 +550,17 @@ impl HarmonyStreamParser {
         }
     }
 
+    fn finalize_role(&mut self, tokenizer: &LlmjpTokenizer) {
+        if self.section != HarmonySection::Role || self.role_tokens.is_empty() {
+            return;
+        }
+        if let Ok(raw) = tokenizer.decode(&self.role_tokens, true) {
+            if let Some(name) = extract_recipient(&raw) {
+                self.recipient = Some(name);
+            }
+        }
+    }
+
     fn finalize_channel(&mut self, tokenizer: &LlmjpTokenizer) {
         if self.section != HarmonySection::Channel {
             return;
@@ -455,5 +578,158 @@ impl HarmonyStreamParser {
         } else {
             StreamChannelKind::Other
         };
+        if self.recipient.is_none() {
+            if let Some(name) = extract_recipient(trimmed) {
+                self.recipient = Some(name);
+            }
+        }
     }
+}
+
+fn extract_recipient(header: &str) -> Option<String> {
+    let idx = header.find("to=")?;
+    let rest = &header[idx + 3..];
+    let token = rest
+        .split(|c: char| c.is_whitespace() || c == '<')
+        .next()
+        .unwrap_or("")
+        .trim();
+    if token.is_empty() {
+        return None;
+    }
+    let name = token.strip_prefix("functions.").unwrap_or(token);
+    if name.is_empty() {
+        None
+    } else {
+        Some(name.to_string())
+    }
+}
+
+fn render_typescript_type(spec: &serde_json::Value) -> String {
+    let ty = spec.get("type").and_then(|v| v.as_str());
+    match ty {
+        Some("string") => {
+            if let Some(en) = spec.get("enum").and_then(|v| v.as_array()) {
+                let items: Vec<String> = en
+                    .iter()
+                    .filter_map(|v| v.as_str())
+                    .map(|s| format!("\"{}\"", s))
+                    .collect();
+                if !items.is_empty() {
+                    return items.join(" | ");
+                }
+            }
+            let nullable = spec
+                .get("nullable")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            if nullable {
+                "string | null".to_string()
+            } else {
+                "string".to_string()
+            }
+        }
+        Some("number") | Some("integer") => "number".to_string(),
+        Some("boolean") => "boolean".to_string(),
+        Some("array") => {
+            let elem = spec
+                .get("items")
+                .map(render_typescript_type)
+                .unwrap_or_else(|| "any".to_string());
+            let nullable = spec
+                .get("nullable")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            if nullable {
+                format!("{}[] | null", elem)
+            } else {
+                format!("{}[]", elem)
+            }
+        }
+        Some("object") => {
+            if let Some(props) = spec.get("properties").and_then(|v| v.as_object()) {
+                let req: HashSet<&str> = spec
+                    .get("required")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| arr.iter().filter_map(|v| v.as_str()).collect())
+                    .unwrap_or_default();
+                let mut out = String::from("{\n");
+                let total = props.len();
+                for (idx, (k, v)) in props.iter().enumerate() {
+                    out.push_str(k);
+                    if !req.contains(k.as_str()) {
+                        out.push('?');
+                    }
+                    out.push_str(": ");
+                    out.push_str(&render_typescript_type(v));
+                    if idx + 1 < total {
+                        out.push_str(", ");
+                    }
+                }
+                out.push('}');
+                out
+            } else {
+                "object".to_string()
+            }
+        }
+        _ => "any".to_string(),
+    }
+}
+
+fn render_tool_namespace(out: &mut String, namespace_name: &str, tools: &[ToolDefinition]) {
+    out.push_str("## ");
+    out.push_str(namespace_name);
+    out.push_str("\n\nnamespace ");
+    out.push_str(namespace_name);
+    out.push_str(" {\n\n");
+    for tool in tools {
+        out.push_str("// ");
+        out.push_str(&tool.description);
+        out.push('\n');
+        out.push_str("type ");
+        out.push_str(&tool.name);
+        out.push_str(" = ");
+        if let Some(props) = tool
+            .parameters
+            .as_ref()
+            .and_then(|p| p.get("properties"))
+            .and_then(|v| v.as_object())
+        {
+            if !props.is_empty() {
+                let req: HashSet<&str> = tool
+                    .parameters
+                    .as_ref()
+                    .and_then(|p| p.get("required"))
+                    .and_then(|v| v.as_array())
+                    .map(|arr| arr.iter().filter_map(|v| v.as_str()).collect())
+                    .unwrap_or_default();
+                out.push_str("(_: {\n");
+                for (param_name, param_spec) in props {
+                    if let Some(desc) = param_spec.get("description").and_then(|v| v.as_str()) {
+                        if !desc.is_empty() {
+                            out.push_str("// ");
+                            out.push_str(desc);
+                            out.push('\n');
+                        }
+                    }
+                    out.push_str(param_name);
+                    if !req.contains(param_name.as_str()) {
+                        out.push('?');
+                    }
+                    out.push_str(": ");
+                    out.push_str(&render_typescript_type(param_spec));
+                    if let Some(default_val) = param_spec.get("default") {
+                        out.push_str(", // default: ");
+                        out.push_str(&default_val.to_string());
+                    }
+                    out.push_str(",\n");
+                }
+                out.push_str("}) => any;\n\n");
+                continue;
+            }
+        }
+        out.push_str("() => any;\n\n");
+    }
+    out.push_str("} // namespace ");
+    out.push_str(namespace_name);
 }
