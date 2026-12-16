@@ -196,6 +196,14 @@ final class EagleTreeKVCache: BaseKVCache {
         return trimmed
     }
 
+    func quantizedPrefix(_ count: Int) -> QuantizedKVCache? {
+        guard count > 0, count <= offset, let keys, let values else { return nil }
+        let cache = QuantizedKVCache(groupSize: 64, bits: 8)
+        _ = cache.updateQuantized(keys: keys[.ellipsis, ..<count, 0...],
+                                  values: values[.ellipsis, ..<count, 0...])
+        return cache
+    }
+
     /// Compacts accepted tree node slots `baseOffset + relativeIndices[i]` into `baseOffset ..< baseOffset + count` in place.
     func compactTree(baseOffset: Int, relativeIndices: [Int]) {
         let count = relativeIndices.count

@@ -25,6 +25,7 @@ FT-LLM 2027向けに、ColabでBF16の出力と生成速度を比較する[ノ�
 - **Exp 0〜5（語彙削減・量子化・EAGLE-3）**: [experiments/REPORT.md](experiments/REPORT.md)
 - **Exp 6〜11（Swift 推論エンジン最適化・計画 [PLAN.md](experiments/PLAN.md) の全 5 項目を採用）**: [experiments/REPORT_EXP6_11.md](experiments/REPORT_EXP6_11.md)
 - **Exp 12〜19（重み結合・Hybrid Tree Attention・Pre-warm・Chunked Prefill・Thinking Budget・AWQ 検証＋iPhone Duo 実測＆実機チューニング）**: [experiments/REPORT_EXP12_17.md](experiments/REPORT_EXP12_17.md)
+- [Exp 20〜23　iPhone Duoでの先読み、ドラフト量子化、長い会話と入力分割の実機比較](experiments/REPORT_EXP20_23.md)
 
 ## 公式ベンチマーク比較（JHumanEval・全 164 問）
 
@@ -59,8 +60,8 @@ FT-LLM 2027向けに、ColabでBF16の出力と生成速度を比較する[ノ�
 5. **GPU 常駐 EAGLE-3 ドラフトループ（Exp 7）**: `draft_to_target` テーブルを GPU 常駐させ、ドラフト生成〜検証間の CPU-GPU 同期を **7 回 → 1 回/step** に削減。
 6. **プラットフォーム最適化 動的 K ＋ Hybrid Tree Attention（Exp 8 / Exp 14 / Exp 18）**: macOS では M3 Pro の `M=9` タイル崖を避ける `K ∈ [4, 7]` + `HYB_T8_3211`、iOS では iPhone Duo 実測で最速だった **`K ∈ [4, 8]` + 2 段ドラフト `HYB_T8_331`** を自動選択（iPhone 日本語 **+12.2%**、コード **104.5 tok/s**）。
 7. **ロード時 QKV / Gate+Up 量子化重み結合（Exp 12）**: モデルファイル無変更・RAM 増分 0 MB で 32 層×3 = **96 回の Metal matmul ディスパッチ/step を削減**（+1.5〜3.7%）。
-8. **適応 KV16 / KV8 自動切替＋iOS Jetsam 防御（Exp 9 / Exp 15）**: `prompt < 2,048 tok` かつメモリ余裕あり時は FP16 Fused Flash Attention（KV16）で高速化し、長文時または iOS `os_proc_available_memory() < 1,200 MB` で自動的に 8-bit KV へフォールバック。
-9. **Prefix KV キャッシュ再利用＋起動時 Pre-warm＋512 tok チャンク分割 Prefill（Exp 10 / Exp 15）**: 本体とドラフト両方の KV を厳密同期再利用し、複数ターン TTFT を **11.3〜11.8× 短縮**（iPhone でも **10.7×**）。ロード直後の Pre-warm で初回 Turn-1 TTFT も **4.24× 短縮（iPhone 64.7 ms）**、3.4K 長文の 512 チャンク分割で **-121 MB RAM / Decode +60.7%**。
+8. **KV16 / KV8 自動切替（Exp 9 / 15 / 22）**　通常は入力が2,048トークンに達するとKV8に切り替えます。iPhone Duoの48K版では、履歴の先頭から1,024トークン以上を再利用でき、メモリに余裕がある場合は4,096トークン未満までKV16を維持します。KV8へ移行する際も、メモリ条件を満たせば一致する部分を変換して再利用します。
+9. **履歴の再利用と入力の分割（Exp 10 / 15 / 23）**　本体とドラフトの両方でKVキャッシュを再利用します。入力は従来どおり512トークンずつ処理します。起動時にシステムプロンプトを事前に処理すると、iPhoneの初回TTFTは64.7 msでした。従来の実測では、3.4Kの長文を512トークンに分割するとRAM使用量が121 MB減り、生成速度が60.7%向上しました。
 10. **Thinking Budget（`maxThinkingTokens`, Exp 16）**: `analysis` が指定トークン上限に達した際、KV キャッシュと Harmony パーサーを同期維持したまま `<|channel|>final<|message|>` へ強制遷移可能（オプトイン・デフォルト `nil`）。
 
 ## Swift ライブラリとしての使い方（iOS / macOS 共通）

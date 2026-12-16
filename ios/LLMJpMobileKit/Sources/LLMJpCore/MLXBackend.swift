@@ -126,6 +126,26 @@ public actor MLXBackend: LLMBackend {
         #endif
     }
 
+    // Load only the alternate draft. Never write to the installed model.
+    func loadBenchmarkDraft(_ url: URL) throws {
+        #if canImport(MLX) && canImport(MLXLLM) && canImport(MLXLMCommon)
+        guard let target = eagleTarget else { throw MLXBackendError.modelNotLoaded }
+        prefixCache = nil
+        eagleDraft = nil
+        Memory.clearCache()
+        let draft = try Eagle3DraftModel(bundleDirectory: url)
+        guard draft.config.targetVocabSize == target.config.vocabSize,
+              draft.config.hiddenSize == target.config.hiddenSize,
+              draft.draftToTarget.count == draft.config.draftVocabSize,
+              draft.draftToTarget.allSatisfy({ Int($0) < target.config.vocabSize }) else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        eagleDraft = draft
+        #else
+        throw MLXBackendError.mlxNotLinked
+        #endif
+    }
+
     public func unload() async {
         tokenizer = nil
         #if canImport(MLX) && canImport(MLXLLM) && canImport(MLXLMCommon)
@@ -312,11 +332,27 @@ public actor MLXBackend: LLMBackend {
         onProgress: (@Sendable (String) -> Void)?,
         onEvent: @escaping @Sendable (HarmonyStreamEvent, InferenceMetrics) -> Void
     ) throws -> InferenceMetrics {
-        let effectiveKVBits = resolveEffectiveKVBits(requested: config.kvBits, promptLength: promptIDs.count)
+        var effectiveKVBits = resolveEffectiveKVBits(requested: config.kvBits, promptLength: promptIDs.count)
+        let model = target.config
+        let supportsExtendedKV = model.numHiddenLayers == 32 && model.numKeyValueHeads == 8
+            && model.resolvedHeadDim == 128 && model.hiddenSize == 4096 && model.vocabSize == 49152
+        let tuning = config.tuning
+        if supportsExtendedKV, config.kvBits == nil, config.reusePrefixCache, effectiveKVBits == 8,
+           let cached = prefixCache, cached.kvBits == nil, let draftCache = cached.draftCache,
+           promptIDs.count >= 2048, promptIDs.count < tuning.kvLimit {
+            let reuse = min(commonPrefixLength(cached.targetTokenIDs, promptIDs) - 1,
+                            draftCache.offset, cached.targetCaches.first?.offset ?? 0)
+            if tuning.canExtend(prompt: promptIDs.count, reuse: reuse, budget: config.maxNewTokens,
+                                available: MemoryMonitor.availableMemoryMB(),
+                                footprint: MemoryMonitor.currentFootprintMB()) {
+                effectiveKVBits = nil
+            }
+        }
         let kvLabel = effectiveKVBits.map { "KV\($0)" } ?? "KV16"
         onProgress?("MLX + EAGLE-3 (\(kvLabel)) Prefill 中...")
 
         var metrics = InferenceMetrics()
+        metrics.effectiveKVWidth = effectiveKVBits ?? 16
         metrics.promptTokens = promptIDs.count
         metrics.memoryFootprintMB = MemoryMonitor.currentFootprintMB()
 
@@ -325,8 +361,26 @@ public actor MLXBackend: LLMBackend {
         var decodeStart = startTime
 
         // Take ownership of any cached prefix state (discards automatically on error/cancellation).
-        let previousState = self.prefixCache
+        var previousState = self.prefixCache
         self.prefixCache = nil
+        if supportsExtendedKV, tuning.convertPrefix, config.reusePrefixCache, config.kvBits == nil,
+           effectiveKVBits == 8, promptIDs.count >= 2048,
+           let cached = previousState, cached.kvBits == nil,
+           let old = cached.targetCaches as? [EagleTreeKVCache],
+           let cachedDraft = cached.draftCache {
+            let count = min(commonPrefixLength(cached.targetTokenIDs, promptIDs) - 1,
+                            cachedDraft.offset, old.first?.offset ?? 0)
+            if tuning.canConvert(reuse: count, available: MemoryMonitor.availableMemoryMB(),
+                                 footprint: MemoryMonitor.currentFootprintMB()) {
+                let converted = old.compactMap { $0.quantizedPrefix(count) }
+                if converted.count == old.count {
+                    eval(converted.flatMap { $0.innerState() })
+                    // Keep the overlapping token for commonPrefixLength; actual reuse is bounded by offset.
+                    previousState = PrefixCacheState(targetTokenIDs: Array(cached.targetTokenIDs.prefix(count + 1)),
+                        kvBits: 8, targetCaches: converted, draftCache: cachedDraft)
+                }
+            }
+        }
 
         let targetCaches: [KVCache]
         let draftCache: KVCacheSimple
@@ -383,6 +437,7 @@ public actor MLXBackend: LLMBackend {
         #endif
         var currentK = useAdaptiveK ? 4 : max(1, fixedK)
         var acceptedEMA: Double = 2.5
+        var controller = DuoDraftController()
 
         var inAnalysis = false
         var forcedFinalInjected = false
@@ -419,7 +474,7 @@ public actor MLXBackend: LLMBackend {
         }
 
         // 1. Chunked Target + Draft Prefill on non-cached suffix (Exp 15B: bounds activation RAM on 2K-8K prompts)
-        let prefillChunkSize = ProcessInfo.processInfo.environment["LLMJP_PREFILL_CHUNK"].flatMap { Int($0) } ?? 512
+        let prefillChunkSize = ProcessInfo.processInfo.environment["LLMJP_PREFILL_CHUNK"].flatMap { Int($0) } ?? tuning.chunk
         var prefillPos = reuseLen
         if prefillChunkSize > 0 {
             while (promptIDs.count - prefillPos) > prefillChunkSize {
@@ -986,6 +1041,12 @@ public actor MLXBackend: LLMBackend {
                 } else {
                     currentK = 4
                 }
+            }
+
+            if !isGreedy, useAdaptiveK, tuning.draft != .baseline {
+                currentK = controller.next(tuning.draft, k: k, accepted: nAcc, ema: acceptedEMA,
+                    analysis: inAnalysis, seconds: CFAbsoluteTimeGetCurrent() - tStep0,
+                    fallback: currentK, ceiling: maxAdaptiveK)
             }
 
             // Trim rejected tokens from target KV caches

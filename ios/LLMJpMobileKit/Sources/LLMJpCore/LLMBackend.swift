@@ -16,20 +16,21 @@ public enum InferenceBackendKind: String, CaseIterable, Sendable, Identifiable {
 }
 
 public struct GenerationConfig: Sendable {
+    var tuning = DuoTuning.production
     public var maxNewTokens: Int
     public var temperature: Float
     public var topP: Float
     public var reasoningEffort: ReasoningEffort
-    /// KV cache quantization bits. Set `nil` (default) for adaptive FP16 (<2048 tokens & <5.4 GB RAM)
-    /// with automatic 8-bit quantized KV fallback on long contexts. Set `8` or `4` to force quantized KV.
+    /// Adaptive KV when nil. iPhone Duo can retain a matching FP16 prefix below 4096
+    /// tokens with enough headroom. Set 8 or 4 to force a quantized cache.
     public var kvBits: Int?
     /// Automatically enable bundled EAGLE-3 speculative decoding if `eagle3/` is present in model directory.
     public var useEagle3: Bool
     /// Optional fixed draft count K for EAGLE-3 (nil uses model default or adaptive policy).
     public var draftTokens: Int?
-    /// Dynamically adapt EAGLE-3 draft count K in [4, 7] based on recent accepted tokens (default: true).
+    /// Dynamically adapt EAGLE-3 draft count K up to 8 on iOS and 7 on macOS based on recent accepted tokens (default: true).
     public var adaptiveDraftK: Bool
-    /// Use Hybrid EAGLE-3 Tree Attention (`T8_3211` + Linear `K=7`) for Greedy FP16 decode (default: true).
+    /// Use Hybrid EAGLE-3 Tree Attention (iOS: T8_331, macOS: T8_3211) for Greedy FP16 decode (default: true).
     public var useTreeAttention: Bool
     /// Reuse matching prompt prefix KV cache across multi-turn chats (default: true).
     public var reusePrefixCache: Bool
@@ -65,6 +66,7 @@ public struct GenerationConfig: Sendable {
 }
 
 public struct InferenceMetrics: Sendable, Equatable {
+    var effectiveKVWidth = 0
     public var promptTokens: Int = 0
     public var generatedTokens: Int = 0
     public var thinkingTokens: Int = 0

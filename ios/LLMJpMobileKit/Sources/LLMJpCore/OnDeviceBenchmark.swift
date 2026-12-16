@@ -52,7 +52,7 @@ public enum OnDeviceBenchmarkRunner {
         let wallMs = (CFAbsoluteTimeGetCurrent() - t0) * 1000.0
         let snap = collector.snapshot()
         let hash = fnv1a64(snap.thinking + "\n---\n" + snap.answer)
-        let padLabel = label.padding(toLength: 22, withPad: " ", startingAt: 0)
+        let padLabel = label.padding(toLength: max(22, label.count), withPad: " ", startingAt: 0)
         let availStr = MemoryMonitor.availableMemoryMB().map { String(format: "%.0f", $0) } ?? "n/a"
         let line = String(
             format: "[IPHONE_BENCH] %@ | pTok=%4d (re=%4d) gen=%3d | TTFT=%6.1f ms | Wall=%6.1f ms | %5.1f t/s | acc=%4.1f%% (%.2f/st) | RAM=%5.0f MB (avail=%@ MB) | hash=%@",
@@ -378,5 +378,162 @@ public enum OnDeviceBenchmarkRunner {
         }
         let logURL = docs.appendingPathComponent("iphone_tune_latest.txt")
         try? out.write(to: logURL, atomically: true, encoding: .utf8)
+    }
+}
+
+extension OnDeviceBenchmarkRunner {
+    /// --duo=20,21,22,23,quality. Each run uses the installed target and isolated draft bundles.
+    public static func runDuo(_ selection: String) async {
+        let fm = FileManager.default
+        let model = fm.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("llm-jp-4.1-8b-thinking-v48k-e3-mlx-4bit-g128")
+        let drafts = fm.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("duo-exp21-3172")
+        let backend = MLXBackend()
+        var out = ""
+        let suites = selection.split(separator: ",").map(String.init)
+        do {
+            try await backend.load(modelDirectory: model)
+            guard await backend.hasEagle3Loaded else { throw MLXBackendError.modelNotLoaded }
+            try await backend.prewarmSystemPrompt()
+            _ = try await runCase(label: "warm", backend: backend,
+                messages: [.init(role: "user", content: "こんにちは")],
+                config: .init(maxNewTokens: 16, temperature: 0, reasoningEffort: .off), logBuf: &out)
+            let short = DuoAccuracy.cases.filter { ["ja_3lines", "math_quad", "code_py_bsearch"].contains($0.id) }
+            for suite in suites {
+                log("[DUO] start \(suite)", into: &out)
+                switch suite {
+                case "20", "21":
+                    let modes = suite == "20" ? ["baseline", "short", "single", "timed"] : ["base", "a", "b", "c", "d"]
+                    for round in 0..<2 {
+                        for mode in (round == 0 ? modes : Array(modes.reversed())) {
+                            if suite == "21" {
+                                let dir = mode == "base" ? model.appendingPathComponent("eagle3") : drafts.appendingPathComponent(mode)
+                                try await backend.loadBenchmarkDraft(dir)
+                            }
+                            await backend.resetPrefixCache()
+                            try await backend.prewarmSystemPrompt()
+                            var settings = DuoTuning.baseline
+                            if let policy = DuoTuning.Draft(rawValue: mode) { settings.draft = policy }
+                            for task in short {
+                                try await duoCase(backend, "\(suite)-\(round)-\(mode)", task, settings,
+                                    stochastic: suite == "20", logBuf: &out)
+                            }
+                        }
+                    }
+                case "qa", "chat":
+                    try await duoQA(backend, suite: suite, logBuf: &out)
+                case "22", "23", "confirm", "prefill":
+                    try await duoLong(backend, suite: suite, logBuf: &out)
+                case "quality", "final", "a", "b", "c", "d":
+                    let alt = ["a","b","c","d"].contains(suite)
+                    if alt { try await backend.loadBenchmarkDraft(drafts.appendingPathComponent(suite)) }
+                    await backend.resetPrefixCache()
+                    try await backend.prewarmSystemPrompt()
+                    for task in DuoAccuracy.cases {
+                        try await duoCase(backend, suite, task, suite == "final" ? .production : .baseline,
+                                          stochastic: false, logBuf: &out)
+                    }
+                    if alt { try await backend.loadBenchmarkDraft(model.appendingPathComponent("eagle3")) }
+                default: throw CocoaError(.fileReadUnknown)
+                }
+                log("[DUO] done \(suite)", into: &out)
+            }
+        } catch {
+            log("[DUO] error \(error)", into: &out)
+        }
+        await backend.unload()
+    }
+
+    private static func duoCase(_ backend: MLXBackend, _ variant: String, _ task: DuoAccuracy.Case,
+                                _ tuning: DuoTuning, stochastic: Bool, logBuf: inout String) async throws {
+        var cfg = GenerationConfig(maxNewTokens: task.limit, temperature: stochastic ? 0.6 : 0,
+                                   topP: stochastic ? 0.95 : 1, reasoningEffort: task.effort)
+        cfg.tuning = tuning
+        let r = try await runCase(label: task.id, backend: backend,
+            messages: [.init(role: "user", content: task.prompt)], config: cfg, logBuf: &logBuf)
+        let ok = DuoAccuracy.passes(task.id, answer: r.answer) && r.metrics.generatedTokens < task.limit
+        log("[DUO] \(variant) \(task.id) ok=\(ok ? 1 : 0) thermal=\(ProcessInfo.processInfo.thermalState.rawValue)", into: &logBuf)
+        if task.id.hasPrefix("code_") || !ok {
+            log("[DUO_ANSWER] " + Data(r.answer.utf8).base64EncodedString(), into: &logBuf)
+        }
+    }
+
+    private static func duoLong(_ backend: MLXBackend, suite: String, logBuf: inout String) async throws {
+        let filler = "人工知能とモバイル端末上のローカル推論技術は日々進歩しており、プライバシー保護と低遅延を両立できます。"
+        let chunks = suite == "23" || suite == "prefill"
+        let modes: [String]
+        switch suite {
+        case "23": modes = ["512", "256", "384", "768", "1024"]
+        case "22": modes = ["base", "3072", "4096", "convert"]
+        case "prefill": modes = ["512", "768"]
+        default: modes = ["base", "production"]
+        }
+        for round in 0..<2 {
+            for mode in (round == 0 ? modes : Array(modes.reversed())) {
+                var cfg = GenerationConfig(maxNewTokens: 64, temperature: 0, topP: 1, reasoningEffort: .off)
+                cfg.tuning = mode == "production" ? .production : .baseline
+                if chunks, let size = Int(mode) { cfg.tuning.chunk = size }
+                else if let limit = Int(mode) { cfg.tuning.kvLimit = limit }
+                if mode == "convert" { cfg.tuning.convertPrefix = true }
+                let label = "\(suite)-\(round)-\(mode)"
+                if chunks {
+                    for n in [28, 85, 150] {
+                        await backend.resetPrefixCache()
+                        let prompt = String(repeating: filler, count: n) + "\n上の文章の主題を1文で要約してください。"
+                        _ = try await runCase(label: "\(label)-\(n)", backend: backend,
+                            messages: [.init(role: "user", content: prompt)], config: cfg, logBuf: &logBuf)
+                        log("[DUO] thermal=\(ProcessInfo.processInfo.thermalState.rawValue)", into: &logBuf)
+                    }
+                } else {
+                    await backend.resetPrefixCache()
+                    let prompt = "受付番号は7319です。\n" + String(repeating: filler, count: 83)
+                        + "\n受付番号を数字だけで答えてください。"
+                    var messages = [ChatMessagePayload(role: "user", content: prompt)]
+                    let turns = suite == "confirm" ? [0, 8, 45, 45] : [0, 8, 45]
+                    for (index, n) in turns.enumerated() {
+                        if index > 0 {
+                            messages.append(.init(role: "user", content: String(repeating: filler, count: n)
+                                + "\n最初に示した受付番号を数字だけで答えてください。"))
+                        }
+                        let r = try await runCase(label: "\(label)-\(index)", backend: backend,
+                            messages: messages, config: cfg, logBuf: &logBuf)
+                        let ok = r.answer.trimmingCharacters(in: .whitespacesAndNewlines) == "7319"
+                        log("[DUO] recall=\(ok ? 1 : 0) kv=\(r.metrics.effectiveKVWidth) thermal=\(ProcessInfo.processInfo.thermalState.rawValue)", into: &logBuf)
+                        messages.append(.init(role: "assistant", content: r.answer))
+                    }
+                }
+            }
+        }
+    }
+
+    /// Distinct facts near the front, middle and end of a longer, multi-turn prompt.
+    private static func duoQA(_ backend: MLXBackend, suite: String, logBuf: inout String) async throws {
+        let filler = "人工知能とモバイル端末上のローカル推論技術は日々進歩しており、プライバシー保護と低遅延を両立できます。"
+        let block = String(repeating: filler, count: 40)
+        let document = "北館の受付番号は3158です。\n" + block + "\n南館の受付番号は6274です。\n"
+            + block + "\n西館の受付番号は2496です。\n西館の受付番号を数字だけで答えてください。"
+        let follow = String(repeating: filler, count: 12)
+        let turns = [(document, "2496"), (follow + "\n北館の受付番号を数字だけで答えてください。", "3158"),
+                     ("南館の受付番号を数字だけで答えてください。", "6274"),
+                     ("各館の受付番号を北館、南館、西館の順に半角カンマ区切りで、数字とカンマだけで出力してください。", "3158,6274,2496")]
+        let chat = suite == "chat"
+        for mode in (chat ? ["base", "production"] : ["base", "production", "fresh"]) {
+            await backend.resetPrefixCache()
+            var messages: [ChatMessagePayload] = []
+            var cfg = chat ? GenerationConfig() :
+                GenerationConfig(maxNewTokens: 1024, temperature: 0, topP: 1,
+                                 reasoningEffort: .off, reusePrefixCache: mode != "fresh")
+            cfg.tuning = mode == "production" ? .production : .baseline
+            for (i, turn) in turns.enumerated() {
+                messages.append(.init(role: "user", content: turn.0))
+                let result = try await runCase(label: "\(suite)-0-\(mode)-\(i)", backend: backend,
+                    messages: messages, config: cfg, logBuf: &logBuf)
+                let answer = result.answer.filter { !$0.isWhitespace }
+                log("[DUO] recall=\(answer == turn.1 ? 1 : 0) kv=\(result.metrics.effectiveKVWidth) thermal=\(ProcessInfo.processInfo.thermalState.rawValue)", into: &logBuf)
+                // Chat uses the app's answer-only history. Greedy QA keeps follow-up prompts fixed.
+                messages.append(.init(role: "assistant", content: chat ? result.answer : turn.1))
+            }
+        }
     }
 }
