@@ -245,13 +245,37 @@ public actor MLXBackend: LLMBackend {
         guard let tokenizer else {
             throw MLXBackendError.modelNotLoaded
         }
+        let formatOpts = ChatFormatOptionsPayload(reasoningEffort: config.reasoningEffort, tools: config.tools)
+        let prompt = try tokenizer.formatChat(messages: messages, options: formatOpts)
+        return try await generate(
+            formattedPrompt: prompt,
+            config: config,
+            onProgress: onProgress,
+            onEvent: onEvent
+        )
+        #else
+        throw MLXBackendError.mlxNotLinked
+        #endif
+    }
+
+    /// Generates from a pre-formatted Harmony prompt string (e.g. `reasoning_history="toolloop"`
+    /// rendered for `llm-jp-4.1-8b-thinking-interleaved-sft`), preserving full MLX + EAGLE-3 +
+    /// MacTuning + Prefix KV Cache Reuse support.
+    public func generate(
+        formattedPrompt: String,
+        config: GenerationConfig,
+        onProgress: (@Sendable (String) -> Void)? = nil,
+        onEvent: @escaping @Sendable (HarmonyStreamEvent, InferenceMetrics) -> Void
+    ) async throws -> InferenceMetrics {
+        #if canImport(MLX) && canImport(MLXLLM) && canImport(MLXLMCommon)
+        guard let tokenizer else {
+            throw MLXBackendError.modelNotLoaded
+        }
         guard eagleTarget != nil || fallbackModel != nil else {
             throw MLXBackendError.modelNotLoaded
         }
 
-        let formatOpts = ChatFormatOptionsPayload(reasoningEffort: config.reasoningEffort, tools: config.tools)
-        let prompt = try tokenizer.formatChat(messages: messages, options: formatOpts)
-        let promptIDs = tokenizer.encode(prompt, addSpecialTokens: false)
+        let promptIDs = tokenizer.encode(formattedPrompt, addSpecialTokens: false)
         guard !promptIDs.isEmpty else { return InferenceMetrics() }
 
         let initialChannel: StreamChannelKind? = (config.reasoningEffort == .off && config.tools.isEmpty) ? .final : nil
@@ -507,7 +531,7 @@ public actor MLXBackend: LLMBackend {
             case .messageEnd(let ch, let isReturn, let isCall):
                 if ch == .analysis { inAnalysis = false }
                 onEvent(event, metrics)
-                if isReturn || isCall || ch == .final { return true }
+                if isReturn || isCall { return true }
             case .toolCall(_, _, let isCall):
                 inAnalysis = false
                 onEvent(event, metrics)
@@ -564,18 +588,42 @@ public actor MLXBackend: LLMBackend {
             auxAfterLayers: draft.auxLayerSet,
             lastOnly: true
         )
-        let firstLogits = prefillLogits[0, 0, 0...]
+        let repPen = config.repetitionPenalty
+        let useRepPen = repPen > 1.0001
+        var seenMaskGPU: MLXArray? = nil
+        if useRepPen {
+            var maskArr = Array(repeating: false, count: target.config.vocabSize)
+            for tid in promptIDs where Int(tid) < maskArr.count {
+                maskArr[Int(tid)] = true
+            }
+            seenMaskGPU = MLXArray(maskArr)
+        }
+        func markSeen(_ tokenIDs: [UInt32]) {
+            guard useRepPen, var mask = seenMaskGPU, !tokenIDs.isEmpty else { return }
+            let idx = MLXArray(tokenIDs.map { Int32($0) })
+            mask[idx] = MLXArray(true)
+            seenMaskGPU = mask
+        }
+
+        let firstLogits = applyRepetitionPenalty(prefillLogits[0, 0, 0...], seenMask: seenMaskGPU, penalty: repPen)
         let firstTokenID: UInt32
         if isGreedy {
             let y = argMax(firstLogits, axis: -1)
             eval(y, prefillAux)
             firstTokenID = UInt32(y.item(Int32.self))
         } else {
-            let probs = filteredTemperatureProbs(firstLogits, temperature: config.temperature, topP: config.topP)
+            let probs = filteredTemperatureProbs(
+                firstLogits,
+                temperature: config.temperature,
+                topP: config.topP,
+                topK: config.topK,
+                minP: config.minP
+            )
             let sampled = MLXRandom.categorical(log(maximum(probs, MLXArray(Float(1e-12)))))
             eval(sampled, prefillAux)
             firstTokenID = UInt32(sampled.item(Int32.self))
         }
+        markSeen([firstTokenID])
 
         var verifiedTargetSeq = promptIDs // exact tokens stored in targetCaches[0..offset]
         metrics.memoryFootprintMB = MemoryMonitor.currentFootprintMB()
@@ -611,15 +659,19 @@ public actor MLXBackend: LLMBackend {
         var nextDraftTargetGPU: MLXArray
         var nextDraftProbsGPU: MLXArray? = nil
 
+        let draftSeen0 = seenMaskGPU.map { $0[draft.draftToTargetGPU] }
+        let prefillDraftLogitsAdj = applyRepetitionPenalty(prefillDraftLogits[0, 0, 0...], seenMask: draftSeen0, penalty: repPen)
         if isGreedy {
-            let dArg = argMax(prefillDraftLogits[0, 0, 0...], axis: -1).asType(.int32)
+            let dArg = argMax(prefillDraftLogitsAdj, axis: -1).asType(.int32)
             nextDraftLocalGPU = dArg.reshaped([1])
             nextDraftTargetGPU = draft.draftToTargetGPU[dArg].reshaped([1])
         } else {
             let dProbsArr = filteredTemperatureProbs(
-                prefillDraftLogits[0, 0, 0...],
+                prefillDraftLogitsAdj,
                 temperature: config.temperature,
-                topP: config.topP
+                topP: config.topP,
+                topK: config.topK,
+                minP: config.minP
             )
             let dSample = MLXRandom.categorical(log(maximum(dProbsArr, MLXArray(Float(1e-12))))).asType(.int32)
             nextDraftLocalGPU = dSample.reshaped([1])
@@ -701,17 +753,25 @@ public actor MLXBackend: LLMBackend {
                 auxAfterLayers: draft.auxLayerSet,
                 lastOnly: true
             )
+            let nextFinalLogits = applyRepetitionPenalty(injLogits[0, 0, 0...], seenMask: seenMaskGPU, penalty: repPen)
             let nextFinalToken: UInt32
             if isGreedy {
-                let y = argMax(injLogits[0, 0, 0...], axis: -1)
+                let y = argMax(nextFinalLogits, axis: -1)
                 eval(y, injAux)
                 nextFinalToken = UInt32(y.item(Int32.self))
             } else {
-                let probs = filteredTemperatureProbs(injLogits[0, 0, 0...], temperature: config.temperature, topP: config.topP)
+                let probs = filteredTemperatureProbs(
+                    nextFinalLogits,
+                    temperature: config.temperature,
+                    topP: config.topP,
+                    topK: config.topK,
+                    minP: config.minP
+                )
                 let s = MLXRandom.categorical(log(maximum(probs, MLXArray(Float(1e-12)))))
                 eval(s, injAux)
                 nextFinalToken = UInt32(s.item(Int32.self))
             }
+            markSeen(injectIn + [nextFinalToken])
 
             verifiedTargetSeq.append(contentsOf: injectIn)
             lastAcceptedToken = nextFinalToken
@@ -738,7 +798,13 @@ public actor MLXBackend: LLMBackend {
                 nextDraftTargetGPU = draft.draftToTargetGPU[dArg].reshaped([1])
                 nextDraftProbsGPU = nil
             } else {
-                let dProbsArr = filteredTemperatureProbs(syncLogits[0, 0, 0...], temperature: config.temperature, topP: config.topP)
+                let dProbsArr = filteredTemperatureProbs(
+                    syncLogits[0, 0, 0...],
+                    temperature: config.temperature,
+                    topP: config.topP,
+                    topK: config.topK,
+                    minP: config.minP
+                )
                 let dSample = MLXRandom.categorical(log(maximum(dProbsArr, MLXArray(Float(1e-12))))).asType(.int32)
                 nextDraftLocalGPU = dSample.reshaped([1])
                 nextDraftTargetGPU = draft.draftToTargetGPU[dSample].reshaped([1])
@@ -756,10 +822,10 @@ public actor MLXBackend: LLMBackend {
             #if os(macOS)
             let treeContextAllowed = (treeEnv != nil)
                 || ((treeTargetCaches?.first?.offset ?? 0) < MacTuning.current.treeMaxContextOffset)
-            let useTreeThisStep = isGreedy && treeSpec != nil && treeTargetCaches != nil
+            let useTreeThisStep = isGreedy && !useRepPen && treeSpec != nil && treeTargetCaches != nil
                 && remaining >= 4 && inTreeMode && treeContextAllowed
             #else
-            let useTreeThisStep = isGreedy && treeSpec != nil && treeTargetCaches != nil && remaining >= 4 && inTreeMode
+            let useTreeThisStep = isGreedy && !useRepPen && treeSpec != nil && treeTargetCaches != nil && remaining >= 4 && inTreeMode
             #endif
 
             if useTreeThisStep, let tree = treeSpec, let treeCaches = treeTargetCaches {
@@ -982,6 +1048,7 @@ public actor MLXBackend: LLMBackend {
             }
 
             let draftBaseOffset = draftCache.offset
+            let draftSeenStep = seenMaskGPU.map { $0[draft.draftToTargetGPU] }
             var curH = lastDraftH
             if k > 1 {
                 for _ in 1..<k {
@@ -989,15 +1056,18 @@ public actor MLXBackend: LLMBackend {
                     let emb = target.embed(prevTokGPU.reshaped([1, 1]))
                     let (nextH, dLogits) = draft.step(inputsEmbeds: emb, hiddenStates: curH, cache: draftCache)
                     curH = nextH
+                    let dLogitsAdj = applyRepetitionPenalty(dLogits[0, 0, 0...], seenMask: draftSeenStep, penalty: repPen)
                     if isGreedy {
-                        let dArg = argMax(dLogits[0, 0, 0...], axis: -1).asType(.int32)
+                        let dArg = argMax(dLogitsAdj, axis: -1).asType(.int32)
                         proposedLocalsGPU.append(dArg.reshaped([1]))
                         proposedTargetsGPU.append(draft.draftToTargetGPU[dArg].reshaped([1]))
                     } else {
                         let dProbsArr = filteredTemperatureProbs(
-                            dLogits[0, 0, 0...],
+                            dLogitsAdj,
                             temperature: config.temperature,
-                            topP: config.topP
+                            topP: config.topP,
+                            topK: config.topK,
+                            minP: config.minP
                         )
                         let dSample = MLXRandom.categorical(log(maximum(dProbsArr, MLXArray(Float(1e-12))))).asType(.int32)
                         proposedLocalsGPU.append(dSample.reshaped([1]))
@@ -1023,9 +1093,10 @@ public actor MLXBackend: LLMBackend {
             var nAcc = 0
             let bonusToken: UInt32
             let proposedTargets: [UInt32]
+            let vLogitsAdj = applyRepetitionPenalty(vLogits[0], seenMask: seenMaskGPU, penalty: repPen)
 
             if isGreedy {
-                let vPredsArr = argMax(vLogits[0], axis: -1).asType(.int32)
+                let vPredsArr = argMax(vLogitsAdj, axis: -1).asType(.int32)
                 eval(proposedTargetsVec, vPredsArr, vAux)
                 proposedTargets = proposedTargetsVec.asArray(Int32.self).map { UInt32($0) }
                 let vPreds = vPredsArr.asArray(Int32.self).map { UInt32($0) }
@@ -1042,9 +1113,11 @@ public actor MLXBackend: LLMBackend {
                 // On Apple Silicon UMA, pre-sampling only the single full-accept bonus row (pMat[k])
                 // avoids a 2nd GPU sync on nAcc==k without paying k-row GPU scatter overhead.
                 let pMat = filteredTemperatureProbs2D(
-                    vLogits[0],
+                    vLogitsAdj,
                     temperature: config.temperature,
-                    topP: config.topP
+                    topP: config.topP,
+                    topK: config.topK,
+                    minP: config.minP
                 )
                 let rowIdx = MLXArray(Int32(0)..<Int32(k))
                 let proposedLocalsVec = concatenated(proposedLocalsGPU, axis: 0)
@@ -1155,6 +1228,7 @@ public actor MLXBackend: LLMBackend {
             acceptedChunk.reserveCapacity(nAcc + 1)
             for i in 0..<nAcc { acceptedChunk.append(proposedTargets[i]) }
             acceptedChunk.append(bonusToken)
+            markSeen(acceptedChunk)
 
             var stopped = false
             var budgetTriggeredAt: Int? = nil
@@ -1207,16 +1281,20 @@ public actor MLXBackend: LLMBackend {
             lastDraftH = syncH
             lastDraftLogits = syncLogits
 
+            let draftSeenSync = seenMaskGPU.map { $0[draft.draftToTargetGPU] }
+            let syncLogitsAdj = applyRepetitionPenalty(syncLogits[0, 0, 0...], seenMask: draftSeenSync, penalty: repPen)
             if isGreedy {
-                let dArg = argMax(syncLogits[0, 0, 0...], axis: -1).asType(.int32)
+                let dArg = argMax(syncLogitsAdj, axis: -1).asType(.int32)
                 nextDraftLocalGPU = dArg.reshaped([1])
                 nextDraftTargetGPU = draft.draftToTargetGPU[dArg].reshaped([1])
                 nextDraftProbsGPU = nil
             } else {
                 let dProbsArr = filteredTemperatureProbs(
-                    syncLogits[0, 0, 0...],
+                    syncLogitsAdj,
                     temperature: config.temperature,
-                    topP: config.topP
+                    topP: config.topP,
+                    topK: config.topK,
+                    minP: config.minP
                 )
                 let dSample = MLXRandom.categorical(log(maximum(dProbsArr, MLXArray(Float(1e-12))))).asType(.int32)
                 nextDraftLocalGPU = dSample.reshaped([1])
@@ -1270,6 +1348,7 @@ public actor MLXBackend: LLMBackend {
         var firstTokenTime: CFAbsoluteTime?
 
         let effectiveKVBits = resolveEffectiveKVBits(requested: config.kvBits, promptLength: promptIDs.count)
+        metrics.effectiveKVWidth = effectiveKVBits ?? 16
         let previousState = self.prefixCache
         self.prefixCache = nil
 
@@ -1303,13 +1382,32 @@ public actor MLXBackend: LLMBackend {
             ? ArgMaxSampler()
             : TopPSampler(temperature: config.temperature, topP: config.topP)
 
-        let prefillSlice = reuseLen > 0 ? Array(promptIDs[reuseLen...]) : promptIDs
+        #if os(macOS)
+        let stdChunk = ProcessInfo.processInfo.environment["LLMJP_PREFILL_CHUNK"].flatMap { Int($0) }
+            ?? MacTuning.current.prefillChunkSize
+        #else
+        let stdChunk = ProcessInfo.processInfo.environment["LLMJP_PREFILL_CHUNK"].flatMap { Int($0) } ?? 512
+        #endif
+        var prefillPos = reuseLen
+        if stdChunk > 0 {
+            while (promptIDs.count - prefillPos) > stdChunk {
+                try Task.checkCancellation()
+                let chunkEnd = prefillPos + stdChunk
+                let chunkArr = MLXArray(promptIDs[prefillPos..<chunkEnd].map { Int32($0) })
+                    .reshaped([1, chunkEnd - prefillPos])
+                _ = target.forward(chunkArr, cache: cache, lastOnly: true)
+                eval(cache.flatMap { $0.innerState() })
+                prefillPos = chunkEnd
+            }
+        }
+        let prefillSlice = prefillPos > 0 ? Array(promptIDs[prefillPos...]) : promptIDs
         let promptArray = MLXArray(prefillSlice.map { Int32($0) }).reshaped([1, prefillSlice.count])
         let prefillOut = target.forward(promptArray, cache: cache, lastOnly: true)
         var logits = prefillOut
         var y = sampler.sample(logits: logits.squeezed(axis: 1))
         eval(y)
 
+        var cachedSeq = promptIDs
         let decodeStart = CFAbsoluteTimeGetCurrent()
 
         for _ in 0..<config.maxNewTokens {
@@ -1326,31 +1424,42 @@ public actor MLXBackend: LLMBackend {
             metrics.decodeTokensPerSecond = Double(metrics.generatedTokens) / elapsedDecode
             metrics.memoryFootprintMB = MemoryMonitor.currentFootprintMB()
 
+            var shouldStop = false
             let event = parser.push(tokenID: tokenID)
             switch event {
             case .delta(let ch, _):
                 if ch == .analysis { metrics.thinkingTokens += 1 }
                 else if ch == .final { metrics.answerTokens += 1 }
                 onEvent(event, metrics)
-            case .messageEnd(let ch, let isReturn, let isCall):
+            case .messageEnd(_, let isReturn, let isCall):
                 onEvent(event, metrics)
-                if isReturn || isCall || ch == .final { return metrics }
+                if isReturn || isCall { shouldStop = true }
             case .toolCall(_, _, let isCall):
                 onEvent(event, metrics)
-                if isCall { return metrics }
+                if isCall { shouldStop = true }
             case .none:
                 break
             }
 
-            if tokenizer.eosTokenIDs.contains(tokenID) {
+            if shouldStop || tokenizer.eosTokenIDs.contains(tokenID) {
                 break
             }
 
             let nextIn = y.reshaped([1, 1])
             let stepOut = target.forward(nextIn, cache: cache)
+            cachedSeq.append(tokenID)
             logits = stepOut[0..., -1, 0...]
             y = sampler.sample(logits: logits)
             eval(y)
+        }
+
+        if config.reusePrefixCache {
+            self.prefixCache = PrefixCacheState(
+                targetTokenIDs: cachedSeq,
+                kvBits: effectiveKVBits,
+                targetCaches: cache,
+                draftCache: nil
+            )
         }
 
         return metrics
@@ -1409,9 +1518,9 @@ public actor MLXBackend: LLMBackend {
                 if ch == .analysis { metrics.thinkingTokens += 1 }
                 else if ch == .final { metrics.answerTokens += 1 }
                 onEvent(event, metrics)
-            case .messageEnd(let ch, let isReturn, let isCall):
+            case .messageEnd(_, let isReturn, let isCall):
                 onEvent(event, metrics)
-                if isReturn || isCall || ch == .final { return metrics }
+                if isReturn || isCall { return metrics }
             case .toolCall(_, _, let isCall):
                 onEvent(event, metrics)
                 if isCall { return metrics }
@@ -1433,7 +1542,21 @@ public actor MLXBackend: LLMBackend {
         return metrics
     }
 
-    // MARK: - Sampling Helpers (Fast GPU Min-P + Temperature Softmax)
+    // MARK: - Sampling Helpers (HF / vLLM generation_config.json compatible)
+
+    private func applyRepetitionPenalty(
+        _ logits: MLXArray,
+        seenMask: MLXArray?,
+        penalty: Float
+    ) -> MLXArray {
+        guard penalty > 1.0001, let mask = seenMask else {
+            return logits
+        }
+        let f = logits.asType(.float32)
+        let pen = MLXArray(penalty)
+        let penalized = MLX.where(f .> MLXArray(Float(0)), f / pen, f * pen)
+        return MLX.where(mask, penalized, f)
+    }
 
     private func topKDescendingIndices(_ logits1D: MLXArray, k: Int) -> MLXArray {
         if k <= 1 {
@@ -1448,35 +1571,86 @@ public actor MLXBackend: LLMBackend {
     private func filteredTemperatureProbs(
         _ logits1D: MLXArray,
         temperature: Float,
-        topP: Float
+        topP: Float,
+        topK: Int = 0,
+        minP: Float = 0.0
     ) -> MLXArray {
-        let scaled = logits1D.asType(.float32) / max(temperature, 1e-4)
-        let probs = softmax(scaled, axis: -1)
-        let minP = max(0.0, 1.0 - topP)
-        if minP <= 0 {
-            return probs
+        var scaled = logits1D.asType(.float32) / max(temperature, 1e-4)
+        let vocab = scaled.dim(-1)
+        if topK > 0 && topK < vocab {
+            let kthIdx = argPartition(-scaled, kth: topK - 1, axis: -1)[topK - 1]
+            let thresh = scaled[kthIdx]
+            scaled = MLX.where(scaled .>= thresh, scaled, MLXArray(-Float.infinity))
         }
-        let maxProb = probs.max()
-        let filtered = MLX.where(probs .>= (maxProb * minP), probs, MLXArray(Float(0)))
-        let denom = maximum(filtered.sum(), MLXArray(Float(1e-9)))
-        return filtered / denom
+        var probs = softmax(scaled, axis: -1)
+
+        #if os(iOS)
+        if topK <= 0 && minP <= 0 {
+            let approxMinP = max(0.0, 1.0 - topP)
+            if approxMinP <= 0 { return probs }
+            let maxProb = probs.max()
+            let filtered = MLX.where(probs .>= (maxProb * approxMinP), probs, MLXArray(Float(0)))
+            let denom = maximum(filtered.sum(), MLXArray(Float(1e-9)))
+            return filtered / denom
+        }
+        #endif
+
+        if topP > 0 && topP < 0.9999 {
+            // Exact nucleus (top-p) cutoff on GPU (before min_p, matching HF/vLLM order)
+            let sortedProbs = sorted(-probs, axis: -1) * MLXArray(Float(-1))
+            let cum = cumsum(sortedProbs, axis: -1)
+            let keep = (cum - sortedProbs) .< MLXArray(topP)
+            let keptMin = MLX.where(keep, sortedProbs, MLXArray(Float(2.0))).min()
+            probs = MLX.where(probs .>= keptMin, probs, MLXArray(Float(0)))
+        }
+        if minP > 0 {
+            let maxProb = probs.max()
+            probs = MLX.where(probs .>= (maxProb * minP), probs, MLXArray(Float(0)))
+        }
+        let denom = maximum(probs.sum(), MLXArray(Float(1e-9)))
+        return probs / denom
     }
 
     private func filteredTemperatureProbs2D(
         _ logits2D: MLXArray,
         temperature: Float,
-        topP: Float
+        topP: Float,
+        topK: Int = 0,
+        minP: Float = 0.0
     ) -> MLXArray {
-        let scaled = logits2D.asType(.float32) / max(temperature, 1e-4)
-        let probs = softmax(scaled, axis: -1)
-        let minP = max(0.0, 1.0 - topP)
-        if minP <= 0 {
-            return probs
+        var scaled = logits2D.asType(.float32) / max(temperature, 1e-4)
+        let vocab = scaled.dim(-1)
+        if topK > 0 && topK < vocab {
+            let part = argPartition(-scaled, kth: topK - 1, axis: -1)[0..., (topK - 1)..<topK]
+            let thresh = takeAlong(scaled, part, axis: -1)
+            scaled = MLX.where(scaled .>= thresh, scaled, MLXArray(-Float.infinity))
         }
-        let maxProb = probs.max(axis: -1, keepDims: true)
-        let filtered = MLX.where(probs .>= (maxProb * minP), probs, MLXArray(Float(0)))
-        let denom = maximum(filtered.sum(axis: -1, keepDims: true), MLXArray(Float(1e-9)))
-        return filtered / denom
+        var probs = softmax(scaled, axis: -1)
+
+        #if os(iOS)
+        if topK <= 0 && minP <= 0 {
+            let approxMinP = max(0.0, 1.0 - topP)
+            if approxMinP <= 0 { return probs }
+            let maxProb = probs.max(axis: -1, keepDims: true)
+            let filtered = MLX.where(probs .>= (maxProb * approxMinP), probs, MLXArray(Float(0)))
+            let denom = maximum(filtered.sum(axis: -1, keepDims: true), MLXArray(Float(1e-9)))
+            return filtered / denom
+        }
+        #endif
+
+        if topP > 0 && topP < 0.9999 {
+            let sortedProbs = sorted(-probs, axis: -1) * MLXArray(Float(-1))
+            let cum = cumsum(sortedProbs, axis: -1)
+            let keep = (cum - sortedProbs) .< MLXArray(topP)
+            let keptMin = MLX.where(keep, sortedProbs, MLXArray(Float(2.0))).min(axis: -1, keepDims: true)
+            probs = MLX.where(probs .>= keptMin, probs, MLXArray(Float(0)))
+        }
+        if minP > 0 {
+            let maxProb = probs.max(axis: -1, keepDims: true)
+            probs = MLX.where(probs .>= (maxProb * minP), probs, MLXArray(Float(0)))
+        }
+        let denom = maximum(probs.sum(axis: -1, keepDims: true), MLXArray(Float(1e-9)))
+        return probs / denom
     }
 
     private func sampleCategorical(_ probs: [Float], totalWeight: Float? = nil) -> UInt32 {

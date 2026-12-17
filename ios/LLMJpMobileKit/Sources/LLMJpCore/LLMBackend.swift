@@ -20,6 +20,12 @@ public struct GenerationConfig: Sendable {
     public var maxNewTokens: Int
     public var temperature: Float
     public var topP: Float
+    /// Optional Top-K filtering (`<= 0` disables; matches HuggingFace / vLLM `generation_config.json`).
+    public var topK: Int
+    /// Optional Min-P filtering (`<= 0` disables; keeps `prob >= max_prob * minP`).
+    public var minP: Float
+    /// Optional repetition penalty (`<= 1.0` disables; exact HF/vLLM positive-divide / negative-multiply formula).
+    public var repetitionPenalty: Float
     public var reasoningEffort: ReasoningEffort
     /// Adaptive KV when nil. iPhone Duo can retain a matching FP16 prefix below 4096
     /// tokens with enough headroom. Set 8 or 4 to force a quantized cache.
@@ -44,6 +50,9 @@ public struct GenerationConfig: Sendable {
         maxNewTokens: Int = 1024,
         temperature: Float = 0.6,
         topP: Float = 0.95,
+        topK: Int = 0,
+        minP: Float = 0.0,
+        repetitionPenalty: Float = 1.0,
         reasoningEffort: ReasoningEffort = .low,
         kvBits: Int? = nil,
         useEagle3: Bool = true,
@@ -57,6 +66,9 @@ public struct GenerationConfig: Sendable {
         self.maxNewTokens = maxNewTokens
         self.temperature = temperature
         self.topP = topP
+        self.topK = topK
+        self.minP = minP
+        self.repetitionPenalty = repetitionPenalty
         self.reasoningEffort = reasoningEffort
         self.kvBits = kvBits
         self.useEagle3 = useEagle3
