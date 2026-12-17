@@ -328,7 +328,7 @@ public actor MLXBackend: LLMBackend {
 
     private func resolveEffectiveKVBits(requested: Int?, promptLength: Int) -> Int? {
         if let explicit = requested {
-            return explicit
+            return explicit >= 16 ? nil : explicit
         }
         #if os(macOS)
         let mac = MacTuning.current
@@ -1378,9 +1378,33 @@ public actor MLXBackend: LLMBackend {
             cache = target.makeCaches(kvBits: effectiveKVBits)
         }
 
-        let sampler: LogitSampler = config.temperature <= 1e-4
-            ? ArgMaxSampler()
-            : TopPSampler(temperature: config.temperature, topP: config.topP)
+        let isGreedy = config.temperature <= 1e-4
+        let useRepPen = config.repetitionPenalty > 1.0001
+        let vocabSize = target.config.vocabSize
+        var seenMaskGPU: MLXArray? = nil
+        if useRepPen {
+            var seenArr = Array(repeating: false, count: vocabSize)
+            for id in promptIDs where Int(id) < vocabSize {
+                seenArr[Int(id)] = true
+            }
+            seenMaskGPU = MLXArray(seenArr)
+        }
+        func sampleNext(_ rawLogits1D: MLXArray) -> MLXArray {
+            let logits1D = useRepPen
+                ? applyRepetitionPenalty(rawLogits1D, seenMask: seenMaskGPU, penalty: config.repetitionPenalty)
+                : rawLogits1D
+            if isGreedy {
+                return argMax(logits1D, axis: -1).asType(.int32)
+            }
+            let probs = filteredTemperatureProbs(
+                logits1D,
+                temperature: config.temperature,
+                topP: config.topP,
+                topK: config.topK,
+                minP: config.minP
+            )
+            return MLXRandom.categorical(log(maximum(probs, MLXArray(Float(1e-12))))).asType(.int32)
+        }
 
         #if os(macOS)
         let stdChunk = ProcessInfo.processInfo.environment["LLMJP_PREFILL_CHUNK"].flatMap { Int($0) }
@@ -1403,8 +1427,7 @@ public actor MLXBackend: LLMBackend {
         let prefillSlice = prefillPos > 0 ? Array(promptIDs[prefillPos...]) : promptIDs
         let promptArray = MLXArray(prefillSlice.map { Int32($0) }).reshaped([1, prefillSlice.count])
         let prefillOut = target.forward(promptArray, cache: cache, lastOnly: true)
-        var logits = prefillOut
-        var y = sampler.sample(logits: logits.squeezed(axis: 1))
+        var y = sampleNext(prefillOut[0, 0, 0...])
         eval(y)
 
         var cachedSeq = promptIDs
@@ -1413,6 +1436,11 @@ public actor MLXBackend: LLMBackend {
         for _ in 0..<config.maxNewTokens {
             try Task.checkCancellation()
             let tokenID = UInt32(y.item(Int32.self))
+            if useRepPen, let mask = seenMaskGPU, Int(tokenID) < vocabSize {
+                let idxArr = MLXArray([Int32(tokenID)])
+                mask[idxArr] = MLXArray([true])
+                seenMaskGPU = mask
+            }
 
             if firstTokenTime == nil {
                 firstTokenTime = CFAbsoluteTimeGetCurrent()
@@ -1448,8 +1476,7 @@ public actor MLXBackend: LLMBackend {
             let nextIn = y.reshaped([1, 1])
             let stepOut = target.forward(nextIn, cache: cache)
             cachedSeq.append(tokenID)
-            logits = stepOut[0..., -1, 0...]
-            y = sampler.sample(logits: logits)
+            y = sampleNext(stepOut[0, -1, 0...])
             eval(y)
         }
 

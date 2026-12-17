@@ -82,7 +82,7 @@ public struct GenerationConfig: Sendable {
 }
 
 public struct InferenceMetrics: Sendable, Equatable {
-    var effectiveKVWidth = 0
+    public var effectiveKVWidth: Int = 0
     public var promptTokens: Int = 0
     public var generatedTokens: Int = 0
     public var thinkingTokens: Int = 0
