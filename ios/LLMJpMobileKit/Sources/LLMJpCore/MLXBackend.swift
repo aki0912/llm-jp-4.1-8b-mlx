@@ -736,7 +736,10 @@ public actor MLXBackend: LLMBackend {
                 draft.stepNoLogits(inputsEmbeds: pEmbeds, hiddenStates: pAux, cache: draftCache)
             }
 
-            let transIDs = tokenizer.encode("<|end|><|start|>assistant<|channel|>final<|message|>", addSpecialTokens: false)
+            let transitionText = (config.allowToolsAfterThinkingBudget && !config.tools.isEmpty)
+                ? "<|end|><|start|>assistant"
+                : "<|end|><|start|>assistant<|channel|>final<|message|>"
+            let transIDs = tokenizer.encode(transitionText, addSpecialTokens: false)
             for tid in transIDs {
                 let ev = parser.push(tokenID: tid)
                 if case .messageEnd = ev {

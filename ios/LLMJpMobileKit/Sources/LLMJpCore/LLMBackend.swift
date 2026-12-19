@@ -41,8 +41,13 @@ public struct GenerationConfig: Sendable {
     /// Reuse matching prompt prefix KV cache across multi-turn chats (default: true).
     public var reusePrefixCache: Bool
     /// Optional thinking token budget (`analysis` channel). When reached, forces a clean Harmony transition
-    /// into `<|channel|>final<|message|>` so the model always finishes with an answer (nil = unlimited).
+    /// into `<|channel|>final<|message|>` (or `<|end|><|start|>assistant` when `allowToolsAfterThinkingBudget`
+    /// is true and `tools` is non-empty) so the model finishes promptly (nil = unlimited).
     public var maxThinkingTokens: Int?
+    /// Opt-in: when `maxThinkingTokens` triggers while `tools` is non-empty, inject only
+    /// `<|end|><|start|>assistant` instead of forcing `<|channel|>final<|message|>` so the model
+    /// can emit a Harmony `commentary` tool call or a `final` reply. Defaults to `false`.
+    public var allowToolsAfterThinkingBudget: Bool
     /// Native Harmony function tool definitions exposed under `namespace functions`.
     public var tools: [ToolDefinitionPayload]
 
@@ -61,6 +66,7 @@ public struct GenerationConfig: Sendable {
         useTreeAttention: Bool = true,
         reusePrefixCache: Bool = true,
         maxThinkingTokens: Int? = nil,
+        allowToolsAfterThinkingBudget: Bool = false,
         tools: [ToolDefinitionPayload] = []
     ) {
         self.maxNewTokens = maxNewTokens
@@ -77,6 +83,7 @@ public struct GenerationConfig: Sendable {
         self.useTreeAttention = useTreeAttention
         self.reusePrefixCache = reusePrefixCache
         self.maxThinkingTokens = maxThinkingTokens
+        self.allowToolsAfterThinkingBudget = allowToolsAfterThinkingBudget
         self.tools = tools
     }
 }
